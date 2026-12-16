@@ -4,6 +4,8 @@
 
 This fork's `personal` branch builds **Devis Personal** separately from the original app. Run `npm ci` once, then `npm run personal`, or build the Windows installer with `npm run installer:personal`. The installer is under `out\personal-installer`. The commands in **Install** below install the original app, not this edition.
 
+The window uses a fixed dark theme based on VS Code Dark Modern, even when Windows is in light mode. **Ask Devis** is in the title bar. Open **Today → Workspace notes** to connect a local folder, or use the gear to choose your sources.
+
 Use **Plan today** to choose what to move forward. The plan carries over until you edit it. **Projects** holds ongoing work, backlog and completed tasks. **Inbox** groups requests, updates, sessions and miscellaneous items. Link multiple updates to a task; no reply, merge or session event completes it for you. **Focus** silences alerts. Closing the window keeps monitoring in the tray; Quit stops it.
 
 In **Settings**, choose sources individually. Nothing is connected by default.

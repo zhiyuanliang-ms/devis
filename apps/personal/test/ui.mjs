@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, nativeTheme } from "electron";
 import { startDesk } from "../../../out/personal/apps/personal/host.mjs";
 import { command, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
 
@@ -49,9 +49,13 @@ store.change(state => {
 let desk;
 let browser;
 async function testUI() {
-    desk = await startDesk({ data, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => null,
+    // A light OS preference must not switch the planner or its native form controls to light.
+    nativeTheme.themeSource = "light";
+    const start = folder => startDesk({ data: folder, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => null,
         openDocument: async () => {}, notify: () => assert.fail("Unexpected live notification") });
+    desk = await start(data);
     browser = new BrowserWindow({ width: 1180, height: 870, useContentSize: true, show: false,
+        titleBarStyle: "hidden", titleBarOverlay: { height: 35 },
         webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false,
             offscreen: !!process.env.DEVIS_PERSONAL_CAPTURE } });
     const run = script => browser.webContents.executeJavaScript(script);
@@ -73,8 +77,13 @@ async function testUI() {
     };
     await browser.loadURL(desk.url);
     await until("document.querySelectorAll('.task').length === 3");
+    assert.equal(await run("getComputedStyle(document.querySelector('#quick input')).colorScheme"), "dark");
     assert.doesNotMatch(await run("document.body.innerText"), /Pickup reminder|Pipelines|Workers|Daily Recap/);
     await screenshot("today");
+    await click("[data-action=ask]");
+    await until("document.querySelector('dialog[open] [name=question]')");
+    assert.equal(await run("getComputedStyle(document.querySelector('dialog textarea')).colorScheme"), "dark");
+    await click("[data-action=close]");
     await click("[data-action=plan]");
     await until("document.querySelector('dialog[open] input[name=chosen]')");
     await screenshot("plan");
@@ -105,16 +114,34 @@ async function testUI() {
     await screenshot("projects");
     await click("a[href='#today']");
     await until("document.querySelectorAll('.task').length === 4");
-    browser.setContentSize(750, 620);
-    await until("innerWidth <= 760");
+    browser.setContentSize(740, 520);
+    await until("innerWidth <= 750");
     await screenshot("narrow");
-    assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true, "narrow layout fits");
+    assert.equal(await run(`['html', '#page', '.tabbar'].every(selector => {
+        const el = document.querySelector(selector);
+        return el.scrollWidth <= el.clientWidth;
+    })`), true, "the planner and tab bar fit at the minimum window size");
+    assert.equal(await run(`(() => {
+        const area = navigator.windowControlsOverlay?.getTitlebarAreaRect();
+        const ask = document.querySelector('.ask').getBoundingClientRect();
+        return ask.left > document.querySelector('.brand').getBoundingClientRect().right &&
+            (!area?.width || ask.right <= area.right);
+    })()`), true, "Ask Devis stays clear of the brand and native caption buttons");
     await click("[data-action=settings]");
     await until("document.querySelector('dialog[open] [name=hooks]')");
     assert.equal(await run("document.querySelector('[name=excerpts]').disabled"), true);
+    await screenshot("settings");
     await click("[data-action=close]");
     await browser.loadURL(desk.url);
     await until("document.querySelectorAll('.task').length === 4 && document.body.innerText.includes('Focused')");
+    await desk.close();
+    desk = await start(join(root, "fresh"));
+    browser.setContentSize(1210, 840);
+    await browser.loadURL(desk.url);
+    await until("document.querySelector('#quick') && document.body.innerText.includes('Connect sources')");
+    await screenshot("first-run");
+    await click("aside [data-action=library]");
+    await until("document.querySelector('dialog[open] [data-action=choose]')");
     process.stdout.write("Personal Electron workflow passed\n");
 }
 

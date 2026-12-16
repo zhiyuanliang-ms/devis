@@ -1,5 +1,5 @@
 import type { Command, Settings, Snapshot, Task } from "../contracts.js";
-import { attention, button, external, h, inbox, projectOf, projects, today, tool } from "./view.js";
+import { attention, button, external, h, icon, inbox, projectOf, projects, today, tool } from "./view.js";
 import { cardDetails, library, planEditor, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
 
 const page = document.querySelector<HTMLElement>("#page")!;
@@ -13,6 +13,11 @@ let pending = false;
 let refreshing = false;
 let toastTimer = 0;
 let assistant: AbortController | undefined;
+
+document.querySelector("#command")!.innerHTML = button("ask", "Ask Devis", "", "ask", "ask");
+for (const [name, glyph] of [["today", "calendar"], ["projects", "folder"], ["inbox", "inbox"]] as const) {
+  document.querySelector(`nav a[href="#${name}"]`)!.insertAdjacentHTML("afterbegin", icon(glyph));
+}
 
 function feedback(message: string, error = false) {
   const inline = modal.open && modal.querySelector<HTMLElement>("#error");
@@ -54,8 +59,7 @@ function render(arrived = new Set<string>()) {
   badge.textContent = String(attention(data).length);
   badge.hidden = badge.textContent === "0";
   const problems = Object.values(data.health).filter(v => v.problem);
-  tools.innerHTML = button("ask", "Ask Devis", "", "text ask", "ask") +
-    button("focus", data.focus ? "Focused" : "Focus", "", data.focus ? "soft" : "text", "focus") +
+  tools.innerHTML = button("focus", data.focus ? "Focused" : "Focus", "", data.focus ? "soft" : "text", "focus") +
     tool("refresh", data.syncing ? "Refreshing" : "Refresh", "sync", "", data.syncing ? "busy" : "") +
     tool("settings", "Settings", "settings", "", problems.length ? "warn" : "");
   const view = name === "inbox" ? inbox(data, filter, arrived)
@@ -358,7 +362,7 @@ document.addEventListener("submit", event => {
 window.addEventListener("hashchange", () => {
   modal.close();
   if (data) visitPage();
-  window.scrollTo(0, 0);
+  page.scrollTo(0, 0);
 });
 window.addEventListener("focus", poll);
 void poll();

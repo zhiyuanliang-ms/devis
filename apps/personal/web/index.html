@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Devis Personal</title>
@@ -9,14 +10,17 @@
 </head>
 <body>
   <header class="top">
-    <div class="wrap">
+    <div class="titlebar">
       <a href="#today" class="brand" aria-label="Devis Personal home">
-        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
-          <rect width="32" height="32" rx="10" fill="currentColor"/>
-          <path d="M9 9h6a7 7 0 0 1 0 14H9m0-7h7" stroke="var(--paper)" stroke-width="3.1" stroke-linecap="round" fill="none"/>
+        <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true">
+          <rect width="32" height="32" rx="5" fill="currentColor"/>
+          <path d="M9 9h6a7 7 0 0 1 0 14H9m0-7h7" stroke="white" stroke-width="3.1" stroke-linecap="round" fill="none"/>
         </svg>
-        Devis
+        Devis Personal
       </a>
+      <div id="command"></div>
+    </div>
+    <div class="tabbar">
       <nav aria-label="Pages">
         <a href="#today">Today</a>
         <a href="#projects">Projects</a>
@@ -25,7 +29,7 @@
       <div id="tools" class="actions"></div>
     </div>
   </header>
-  <main class="wrap" id="page" tabindex="-1"><p class="empty">Opening your planner…</p></main>
+  <main id="page" tabindex="-1"><p class="empty">Opening your planner…</p></main>
   <div id="toast" role="status" hidden></div>
   <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
   <script type="module" src="app.js"></script>

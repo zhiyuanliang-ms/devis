@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, Notification, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, Menu, nativeTheme, Notification, shell, Tray } from "electron";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { startDesk } from "./host.mjs";
@@ -9,6 +9,7 @@ const data = join(app.getPath("appData"), name);
 app.setName(name);
 app.setAppUserModelId("Devis.Personal.Desktop");
 app.setPath("userData", data);
+nativeTheme.themeSource = "dark";
 process.env.ADO_PR_OPS_WORK_DIR = join(data, "sdk");
 process.env.ADO_PR_OPS_NO_SHARED_PLAYWRIGHT = "1";
 
@@ -47,7 +48,9 @@ async function open() {
     });
     window = new BrowserWindow({
         width: 1210, height: 840, minWidth: 740, minHeight: 520, show: false, title: name, icon,
-        backgroundColor: "#f8f9f6", autoHideMenuBar: true,
+        backgroundColor: "#1f1f1f", autoHideMenuBar: true,
+        titleBarStyle: "hidden",
+        titleBarOverlay: { color: "#181818", symbolColor: "#cccccc", height: 35 },
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     window.removeMenu();
