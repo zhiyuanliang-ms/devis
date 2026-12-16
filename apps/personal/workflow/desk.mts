@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Desk, Notice, Settings, Task } from "../contracts.js";
+import type { Desk, Notice, Progress, Settings, Task } from "../contracts.js";
+
+export const emptyProgress = (): Progress => ({ pulls: {}, days: [], checked: 0, problem: "" });
 
 export interface State extends Desk {
     dismissedSteps?: string[];
@@ -10,8 +12,9 @@ export interface State extends Desk {
 
 export const defaults = (): State => ({
     tasks: [], projects: [], agenda: [], cards: [], planDate: "", focus: false, workspace: "", health: {},
+    progress: emptyProgress(),
     settings: {
-        orgs: [], autoPlan: false, teams: false, mail: false, calendar: false, s360: false,
+        orgs: [], autoPlan: false, dailyReview: false, teams: false, mail: false, calendar: false, s360: false,
         sound: false, summaries: false, hooks: false, excerpts: false,
     },
     cursors: { teams: {}, inbox: null, sent: null, mailIds: {} },
@@ -36,6 +39,8 @@ export class Store {
         }
         this.data = saved.data;
         this.data.settings.autoPlan ??= false;
+        this.data.settings.dailyReview ??= false;
+        this.data.progress ??= emptyProgress();
     }
 
     // Apply each completed read to the latest state, never to a snapshot from before an await.
@@ -55,6 +60,8 @@ export function localDay(now = Date.now()): string {
 }
 
 export class Invalid extends Error {}
+
+export const desktopLink = /^ghapp:\/\/sessions\/[a-z0-9_-]{1,128}$/i;
 
 export function object(input: unknown): Record<string, unknown> {
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Invalid("Expected an object.");
@@ -96,7 +103,8 @@ export function settings(input: unknown): Settings {
     });
     const hooks = flag(fields.hooks);
     return {
-        orgs: [...new Set(orgs)], autoPlan: flag(fields.autoPlan), teams: flag(fields.teams), mail: flag(fields.mail), calendar: flag(fields.calendar),
+        orgs: [...new Set(orgs)], autoPlan: flag(fields.autoPlan), dailyReview: flag(fields.dailyReview),
+        teams: flag(fields.teams), mail: flag(fields.mail), calendar: flag(fields.calendar),
         s360: flag(fields.s360), summaries: flag(fields.summaries), sound: flag(fields.sound),
         hooks, excerpts: hooks && flag(fields.excerpts),
     };
@@ -146,6 +154,10 @@ export function command(state: State, input: unknown, folders: readonly string[]
             if (b.card) attach(state, task, b.card);
             if (old?.planned || task.planned) state.planDate = localDay(now);
             if (old) {
+                if (old.project !== task.project) {
+                    delete old.knowledgeKey;
+                    delete old.origin;
+                }
                 Object.assign(old, task);
                 delete old.autoPlanned;
             } else state.tasks.push(task);
@@ -174,7 +186,7 @@ export function command(state: State, input: unknown, folders: readonly string[]
         case "session-link": {
             const card = find(state.cards, b.id);
             const link = text(b.link, "a Copilot app link", 240);
-            if (!card.parts[0].session || (link && !/^ghapp:\/\/sessions\/[a-z0-9_-]+$/i.test(link))) {
+            if (!card.parts[0].session || (link && !desktopLink.test(link))) {
                 throw new Invalid("Paste the ghapp://sessions/ link from the desktop app.");
             }
             card.sessionLink = link;
@@ -255,10 +267,10 @@ export function receive(state: State, notices: Notice[], now = Date.now()): Noti
             state.cards.push(card);
         }
         const previous = card.parts.find(p => p.id === next.id);
-        if (previous && (previous.version === next.version || previous.at > next.at)) continue;
+        if (previous && (previous.version === next.version || (previous.at > next.at && previous.session !== "recent"))) continue;
         if (!next.url && previous?.url) next.url = previous.url;
         card.parts = [next, ...card.parts.filter(p => p.id !== next.id)].sort((a, b) => b.at - a.at).slice(0, 8);
-        card.changed = now;
+        card.changed = next.session === "recent" ? next.at : now;
         card.dismissed = false;
         if (!card.quiet && !state.focus && card.later <= localDay(now)
             && (next.level === "urgent" || (next.session && ["input", "ready", "failed"].includes(next.session)))) {

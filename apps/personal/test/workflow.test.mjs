@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import electron from "electron";
 import { applyReading, personalRelease, startDesk } from "../../../out/personal/apps/personal/host.mjs";
@@ -13,6 +14,9 @@ import { latestAnswer, replyForSummary, toTurn } from "../../../out/personal/app
 import { fromChats, fromMail, triage } from "../../../out/personal/apps/personal/workflow/sources.mjs";
 import { contextFrom, readLibrary } from "../../../out/personal/apps/personal/workflow/context.mjs";
 import { Planner } from "../../../out/personal/apps/personal/workflow/planner.mjs";
+import { ProgressTracker, projectPulls, recordProgress } from "../../../out/personal/apps/personal/workflow/progress.mjs";
+import { taskContext } from "../../../out/personal/apps/personal/workflow/references.mjs";
+import { sessionCatalog } from "../../../out/personal/apps/personal/workflow/session-catalog.mjs";
 
 function scratch(t) {
     const root = mkdtempSync(join(tmpdir(), "devis-planner-"));
@@ -37,6 +41,158 @@ Improve indexing
 ## Decisions
 - Private decision, not an action
 `, Date.now())];
+
+test("plans and edited tasks retain trusted references, not guesses from the model or an obsolete step", async t => {
+    const root = scratch(t);
+    const folder = join(root, "Knowledge", "routing");
+    const repo = join(root, "ServiceRepos", "Routing.Infrastructure", ".git");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(join(folder, "docs"), { recursive: true });
+    const design = join(folder, "docs", "Routing plan.md");
+    writeFileSync(design, "# Routing");
+    writeFileSync(join(root, "Knowledge", "outside.md"), "Not a project document");
+    writeFileSync(join(repo, "config"), '[remote "origin"]\n url = https://dev.azure.com/demo/Test%20Project/_git/Routing.Infrastructure\n');
+    const file = join(folder, "README.md");
+    const markdown = `# Routing
+Last updated: 2026-01-01
+## Goal
+See [Design](./docs/Routing%20plan.md#sequence).
+## Progress
+- Infra 12345 (provision regional zones)
+- \`sample/cli\` PR #4321
+## Next steps
+- Release Infra 12345 to production
+- Revisit PR #4321
+- [x] Old PR https://github.com/sample/cli/pull/100
+- [bad](../outside.md) [bad](%2e%2e/outside.md) [bad](file:///tmp/test.md) [bad](https://user@example.org/doc.md)
+`;
+    writeFileSync(file, markdown);
+    let library = readLibrary(root);
+    const [note] = library.knowledge;
+    assert.equal(note.asOf, "2026-01-01");
+    assert.deepEqual([...library.files.values()], [file, design]);
+    assert.doesNotMatch(JSON.stringify(note), /outside\.md|file:\/\/|user@example\.org/);
+    const store = new Store(root);
+    store.change(s => { s.workspace = root; s.settings.dailyReview = true; s.settings.autoPlan = true; });
+    const url = "https://dev.azure.com/demo/Test%20Project/_git/Routing.Infrastructure/pullrequest/12345";
+    assert.deepEqual([...projectPulls(store.data, [note]).keys()], [url, "https://github.com/sample/cli/pull/4321"]);
+    const merged = { title: "Provision regional zones", status: "Merged", checked: Date.now(), changed: 1, revision: "v1" };
+    store.change(s => { s.progress.pulls[url] = merged; });
+    let input;
+    const planner = new Planner(store, () => library.knowledge, async prompt => {
+        input = JSON.parse(prompt);
+        return JSON.stringify({ answer: "Ready", plan: [{ ref: "K1", title: "Release to production", url: "https://example.org/guess" }] });
+    });
+    const preview = await planner.ask("Plan the release", undefined, new AbortController().signal);
+    assert.deepEqual(input.data.workspace[0].candidates[0].prs[0].status, "Merged");
+    assert.doesNotMatch(JSON.stringify(input), /https:|Routing%20plan|outside\.md/);
+    const context = preview.plan.items[0].context;
+    assert.equal(context.subject, merged.title);
+    assert.equal(context.caveat, "Rollout not verified");
+    assert.deepEqual(context.links.map(link => link.url || link.document),
+        [url, "note:routing/docs/Routing plan.md", "project:routing"]);
+    planner.apply(preview.plan.token);
+    store.change(s => command(s, { kind: "task", task: { ...s.tasks[0], title: "Verify rollout", notes: "Manual edit" } }, []));
+    writeFileSync(file, markdown.replace("- Release Infra 12345", "- [x] Release Infra 12345"));
+    library = readLibrary(root);
+    const reopened = new Store(root).data;
+    assert.deepEqual(taskContext(reopened, reopened.tasks[0], library.knowledge), context);
+    assert.equal(reopened.tasks[0].status, "active", "a checked-off note or merged PR cannot complete the release");
+});
+
+test("project checks separate live PRs from activity, keep the last good read and catch up late work", async t => {
+    const root = scratch(t);
+    const store = new Store(root);
+    const at = (day, hour, min) => new Date(2026, 2, day, hour, min).getTime();
+    const url = "https://github.com/sample/cli/pull/55";
+    const checked = at(8, 17, 55);
+    store.change(s => {
+        s.workspace = root;
+        command(s, { kind: "task", task: { ...task, planned: true, notes: `Private notes ${url}` } }, [], checked);
+        receive(s, [{ ...request, title: "Unrelated mail", source: "Mail", at: checked }], checked);
+    });
+    let lookups = 0;
+    let revision = "v1";
+    let now = checked;
+    const summaries = [];
+    const tracker = new ProgressTracker(store, () => [], async link => {
+        assert.equal(link, url);
+        lookups++;
+        if (!revision) throw new Error("Offline");
+        return { title: "Change the index", revision, status: "Open", checked: now, changed: at(1, 14, 0) };
+    }, async prompt => {
+        summaries.push(JSON.parse(prompt));
+        return "Index work planned, not deployed.";
+    });
+    await tracker.check("auto", now);
+    assert.equal(lookups, 0);
+    store.change(s => { s.settings.dailyReview = true; });
+    await tracker.check("auto", now);
+    assert.equal(summaries.length, 0);
+    assert.equal(store.data.progress.days[0].events.length, 1, "an older PR is context, not today's work");
+    now = at(8, 18, 0);
+    revision = "v2";
+    await Promise.all([tracker.check("auto", now), tracker.check("auto", now)]);
+    assert.equal(lookups, 2);
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].events.length, 2);
+    assert.doesNotMatch(JSON.stringify(summaries), /Unrelated mail|Private notes|https:\/\//);
+    assert.equal(store.data.progress.pulls[url].changed, now);
+    assert.equal(store.data.tasks[0].status, "active");
+    const lastGood = store.data.progress.pulls[url];
+    now = at(8, 18, 45);
+    await tracker.check("auto", now);
+    assert.equal(store.data.progress.pulls[url].changed, lastGood.changed);
+    const lastChecked = store.data.progress.pulls[url].checked;
+    revision = "";
+    now = at(8, 19, 25);
+    await tracker.check("auto", now);
+    assert.match(store.data.progress.problem, /Offline/);
+    assert.equal(store.data.progress.pulls[url].checked, lastChecked);
+    assert.equal(summaries.length, 1, "polls are not repeated summaries");
+    now = at(8, 23, 55);
+    store.change(s => {
+        command(s, { kind: "toggle", id: s.tasks[0].id, field: "done" }, [], now);
+        recordProgress(s, [], now);
+    });
+    await tracker.check("auto", now);
+    assert.equal(summaries.length, 1);
+    await tracker.check("auto", at(9, 0, 4));
+    assert.equal(summaries.length, 2);
+    assert.equal(summaries[1].day, "2026-03-08");
+    assert.match(JSON.stringify(summaries[1]), /Completed: Decide rollout/);
+    assert.equal(new Store(root).data.progress.days[0].summary, "Index work planned, not deployed.");
+    await tracker.check("auto", at(16, 8, 0));
+    assert.deepEqual(store.data.progress.days, []);
+});
+
+test("in-flight project checks and summaries cannot replace new decisions or cross a disconnect", async t => {
+    const store = new Store(scratch(t));
+    store.change(s => {
+        s.settings.dailyReview = true;
+        command(s, { kind: "task", task: { ...task, notes: "https://github.com/sample/cli/pull/42" } }, []);
+    });
+    const tracker = new ProgressTracker(store, () => [], async () => {
+        store.change(s => command(s, { kind: "task", task: { ...s.tasks[0], title: "Decide later" } }, []));
+        return { title: "Migration", status: "Draft", checked: Date.now(), changed: 1, revision: "v2" };
+    }, async () => {
+        store.change(s => {
+            command(s, { kind: "toggle", id: s.tasks[0].id, field: "done" }, []);
+            recordProgress(s, []);
+        });
+        return "Outdated";
+    });
+    await tracker.check("review");
+    assert.equal(store.data.tasks[0].title, "Decide later");
+    assert.equal(store.data.tasks[0].status, "done");
+    assert.equal(store.data.progress.days[0].summary, undefined);
+    const other = new ProgressTracker(store, () => [], async () => assert.fail("no open tasks"), async () => {
+        other.stop();
+        return "Not from the new workspace";
+    });
+    await other.check("review");
+    assert.equal(store.data.progress.days[0].summary, undefined);
+});
 
 test("automatic plans use Knowledge once a day and remember edits and deletions across restarts", async t => {
     const root = scratch(t);
@@ -285,6 +441,7 @@ test("the opt-in hook captures only the latest local turn, never prompts or a ne
     assert.equal(collectTurns(store, data)[0].session, "input");
     const dir = join(home, "session-state", "demo");
     mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "workspace.yaml"), 'id: demo\nname: "Review migrations"\nclient_name: vscode-agent-host\n');
     const transcriptPath = join(dir, "events.jsonl");
     const events = [
         { type: "assistant.message", data: { content: "Old answer" } },
@@ -298,6 +455,7 @@ test("the opt-in hook captures only the latest local turn, never prompts or a ne
     invoke("agentStop", { ...body, timestamp: body.timestamp + 2, transcriptPath });
     const [notice] = collectTurns(store, data);
     assert.equal(notice.session, "ready");
+    assert.equal(notice.title, "Review migrations");
     assert.equal(notice.detail, "New answer");
     assert.equal(replyForSummary(home, "demo", notice.version), "New answer");
     events.push({ type: "assistant.message", data: { content: "Later answer" } });
@@ -313,6 +471,65 @@ test("the opt-in hook captures only the latest local turn, never prompts or a ne
     writeFileSync(path, "user content");
     assert.throws(() => configureHooks(home, data, defaults().settings, enabled), /Not replacing/);
     assert.equal(readFileSync(path, "utf8"), "user content");
+});
+
+test("activity resolves app identities, preserves real hook status and rechecks links at click time", async t => {
+    const root = scratch(t);
+    const home = join(root, "home");
+    const workspace = join(root, "Work #1");
+    const folder = join(root, "Code", "User", "globalStorage");
+    const meta = join(home, "session-state", "desktop-sdk");
+    mkdirSync(meta, { recursive: true });
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(join(workspace, "Knowledge"), { recursive: true });
+    writeFileSync(join(meta, "workspace.yaml"), `id: desktop-sdk\ncwd: ${JSON.stringify(workspace)}\n`);
+    const app = new DatabaseSync(join(home, "data.db"));
+    app.exec(`CREATE TABLE sessions(id, title, session_type, execution_location, archived_at, updated_at);
+        CREATE TABLE workspaces(id, name, session_id, archived_at);
+        INSERT INTO workspaces VALUES ('desktop-app','Refresh search','desktop-sdk',NULL);`);
+    app.prepare("INSERT INTO sessions VALUES (?,?, 'project','local',NULL,?)").run("desktop-sdk", "Older title", new Date().toISOString());
+    app.close();
+    const code = new DatabaseSync(join(folder, "agent-host.db"));
+    code.exec(`CREATE TABLE sessions_v2(session_uri, provider, verified, is_chat_backing, modified_time, payload);
+        CREATE TABLE chats_v2(chat_uri, owner_session_uri, tombstoned, archived, provider_data);
+        CREATE TABLE session_chat_catalogs(session_uri, default_chat_uri);
+        INSERT INTO session_chat_catalogs VALUES ('copilotcli:/editor-session','chat:default');
+        INSERT INTO chats_v2 VALUES ('chat:default','copilotcli:/editor-session',0,0,'{"sdkSessionId":"editor-sdk"}');
+        INSERT INTO chats_v2 VALUES ('chat:other','copilotcli:/editor-session',0,0,'{"sdkSessionId":"other-sdk"}');`);
+    code.prepare("INSERT INTO sessions_v2 VALUES ('copilotcli:/editor-session','copilotcli',1,0,?,?)").run(Date.now(),
+        JSON.stringify({ data: { summary: "Index design", workingDirectories: [pathToFileURL(workspace).href] } }));
+    code.close();
+    const store = new Store(root);
+    configureHooks(home, root, store.data.settings, { ...store.data.settings, hooks: true });
+    store.change(s => {
+        s.workspace = workspace;
+        s.settings.hooks = true;
+        receive(s, [{ ...request, id: "session:editor-sdk", group: "session:editor-sdk", source: "Copilot",
+            session: "ready", detail: "New reply", level: "update", title: "Work · editor-s" }]);
+    });
+    const opened = [];
+    const desk = await startDesk({ data: root, version: "test", appData: root, copilotHome: home, openSession: async href => opened.push(href) });
+    t.after(() => desk.close());
+    const snapshot = await (await fetch(`${desk.url}api/desk`)).json();
+    assert.deepEqual(snapshot.cards.map(c => [c.parts[0].title, c.parts[0].client, c.parts[0].session]), [
+        ["Index design", "VS Code", "ready"], ["Refresh search", "Copilot Desktop", "recent"],
+    ]);
+    const open = id => fetch(`${desk.url}api/session`, { method: "POST",
+        headers: { origin: new URL(desk.url).origin, "content-type": "application/json" },
+        body: JSON.stringify({ id: `session:${id}`, href: "vscode://not-a-session" }) });
+    assert.equal((await open("desktop-sdk")).status, 200);
+    assert.equal((await open("editor-sdk")).status, 200);
+    assert.equal(opened[0], "ghapp://sessions/desktop-app");
+    const target = new URL(opened[1]);
+    assert.equal(target.protocol, "vscode:");
+    assert.equal(target.pathname, pathToFileURL(workspace).pathname);
+    assert.equal(target.searchParams.get("session"), "agent-host-copilotcli:/editor-session");
+    code.open();
+    code.exec("UPDATE chats_v2 SET tombstoned = 1");
+    code.close();
+    assert.equal((await open("editor-sdk")).status, 400);
+    assert.equal(opened.length, 2, "a deleted or non-default chat cannot be opened");
+    assert.equal(sessionCatalog(home, root, join(root, "another"), [], Date.now()).sessions.size, 0);
 });
 
 test("local notes are read-only and the personal server has no original development routes", async t => {

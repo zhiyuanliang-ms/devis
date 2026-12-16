@@ -1,4 +1,6 @@
 import { app, BrowserWindow, dialog, Menu, nativeTheme, Notification, shell, Tray } from "electron";
+import { Console } from "node:console";
+import { createWriteStream, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { startDesk } from "./host.mjs";
@@ -12,6 +14,21 @@ app.setPath("userData", data);
 nativeTheme.themeSource = "dark";
 process.env.ADO_PR_OPS_WORK_DIR = join(data, "sdk");
 process.env.ADO_PR_OPS_NO_SHARED_PLAYWRIGHT = "1";
+
+// A Windows launcher can exit and close its console pipes while the tray app is still running.
+let fallbackLog: Console | undefined;
+function onConsoleError(error: NodeJS.ErrnoException) {
+    if (error.code !== "EPIPE") throw error;
+    if (fallbackLog) return;
+    mkdirSync(data, { recursive: true });
+    fallbackLog = new Console(createWriteStream(join(data, "personal.log"), { flags: "w", mode: 0o600 }));
+    console.log = console.info = fallbackLog.log;
+    console.warn = fallbackLog.warn;
+    console.error = fallbackLog.error;
+    fallbackLog.info("Launcher disconnected. Continuing with local logging.");
+}
+process.stdout.on("error", onConsoleError);
+process.stderr.on("error", onConsoleError);
 
 let window: BrowserWindow | undefined;
 let tray: Tray | undefined;
@@ -28,8 +45,11 @@ async function open() {
     desk = await startDesk({
         data,
         planWorkspace: process.argv.find(arg => arg.startsWith("--plan-workspace="))?.slice("--plan-workspace=".length),
+        dailyReview: process.argv.includes("--daily-review"),
         version: app.isPackaged ? app.getVersion() : "Local build",
         copilotHome: process.env.COPILOT_HOME || join(homedir(), ".copilot"),
+        appData: app.getPath("appData"),
+        openSession: href => shell.openExternal(href),
         async chooseWorkspace() {
             const pick = await dialog.showOpenDialog({
                 title: "Choose the folder containing Knowledge and NoobsGuide", properties: ["openDirectory"],
@@ -58,7 +78,7 @@ async function open() {
     window.on("focus", () => desk?.activate());
     window.webContents.setWindowOpenHandler(({ url }) => {
         const target = new URL(url);
-        if ((target.protocol === "https:" && !target.username && !target.password) || /^ghapp:\/\/sessions\/[a-z0-9_-]+$/i.test(url)) {
+        if (target.protocol === "https:" && !target.username && !target.password) {
             void shell.openExternal(url).catch(error => dialog.showErrorBox(name, error.message));
         }
         return { action: "deny" };

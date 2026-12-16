@@ -1,6 +1,6 @@
 import type { Command, DevisReply, Settings, Snapshot, Task } from "../contracts.js";
 import { attention, button, external, h, icon, inbox, projectOf, projects, today, tool } from "./view.js";
-import { askEditor, cardDetails, library, planEditor, planPreview, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
+import { askEditor, cardDetails, history, library, planEditor, planPreview, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
 
 const page = document.querySelector<HTMLElement>("#page")!;
 const tools = document.querySelector<HTMLElement>("#tools")!;
@@ -60,7 +60,7 @@ function render(arrived = new Set<string>()) {
   badge.hidden = badge.textContent === "0";
   const problems = Object.values(data.health).filter(v => v.problem);
   tools.innerHTML = button("focus", data.focus ? "Focused" : "Focus", "", data.focus ? "soft" : "text", "focus") +
-    tool("refresh", data.syncing ? "Refreshing" : "Refresh", "sync", "", data.syncing ? "busy" : "") +
+    tool("refresh", data.syncing || data.reviewing ? "Refreshing" : "Refresh", "sync", "", data.syncing || data.reviewing ? "busy" : "") +
     tool("settings", "Settings", "settings", "", problems.length ? "warn" : "");
   const view = name === "inbox" ? inbox(data, filter, arrived)
     : name === "projects" ? projects(data, selected, tab, visit.since) : today(data, arrived);
@@ -128,7 +128,7 @@ async function ask(form: HTMLFormElement) {
     const result = await post<DevisReply>("ask", { question, token, history }, request.signal);
     reply.textContent = result.answer;
     turn.dataset.replied = "";
-    if (result.plan) proposal.innerHTML = planPreview(result.plan);
+    if (result.plan) proposal.innerHTML = planPreview(data, result.plan);
     (result.plan ? proposal : reply).scrollIntoView({ block: "nearest" });
   } catch (error) {
     if (!request.signal.aborted) {
@@ -203,6 +203,10 @@ async function click(action: string, id: string) {
     case "refresh":
       accept(await post<Snapshot>("refresh", {}));
       return;
+    case "history": return show(history(data, projectOf(data, id)));
+    case "review":
+      accept(await post<Snapshot>("review", {}));
+      return;
     case "settings": return show(preferences(data));
     case "update": {
       const output = modal.querySelector<HTMLElement>("#release")!;
@@ -226,6 +230,7 @@ async function click(action: string, id: string) {
       if (root) {
         root.textContent = data.workspace || "No workspace selected.";
         modal.querySelector<HTMLInputElement>("[name=autoPlan]")!.checked = data.settings.autoPlan;
+        modal.querySelector<HTMLInputElement>("[name=dailyReview]")!.checked = data.settings.dailyReview;
       } else show(library(data));
       return;
     }
@@ -254,10 +259,11 @@ async function click(action: string, id: string) {
     case "step": {
       const project = route().project;
       const title = data.knowledge.find(c => c.folder === project?.folder)?.next[Number(id)];
-      if (title) return show(taskEditor(data, freshTask(title.slice(0, 300), false, true)));
+      if (title) return show(taskEditor(data, { ...freshTask(title.slice(0, 300), false, true), notes: `Knowledge: ${title}` }));
       break;
     }
     case "card": if (card) return show(cardDetails(data, card)); break;
+    case "open-session": return void await post("session", { id });
     case "session-link": {
       const link = modal.querySelector<HTMLInputElement>("[name=sessionLink]")!.value;
       await change({ kind: "session-link", id, link });
@@ -346,7 +352,7 @@ async function submit(form: HTMLFormElement) {
       return feedback("Plan saved");
     case "settings": {
       const next: Settings = {
-        autoPlan: fields.has("autoPlan"),
+        autoPlan: fields.has("autoPlan"), dailyReview: fields.has("dailyReview"),
         orgs: get("orgs").split(/[\s,]+/).filter(Boolean), teams: fields.has("teams"), mail: fields.has("mail"),
         calendar: fields.has("calendar"), s360: fields.has("s360"), summaries: fields.has("summaries"),
         hooks: fields.has("hooks"), excerpts: fields.has("excerpts"), sound: fields.has("sound"),
@@ -369,8 +375,7 @@ function updateFields() {
   }
   const hook = modal.querySelector<HTMLInputElement>("[name=hooks]");
   if (hook) modal.querySelector<HTMLInputElement>("[name=excerpts]")!.disabled = !hook.checked;
-  const auto = modal.querySelector<HTMLInputElement>("[name=autoPlan]");
-  if (auto) {
+  for (const auto of modal.querySelectorAll<HTMLInputElement>("[name=autoPlan], [name=dailyReview]")) {
     auto.disabled = !data.workspace;
     if (auto.disabled) auto.checked = false;
   }

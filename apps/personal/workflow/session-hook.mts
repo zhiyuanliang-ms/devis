@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionState } from "../contracts.js";
@@ -15,6 +15,35 @@ export interface Turn {
 
 const record = (v: unknown): Record<string, unknown> =>
     v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+
+// Read only single-line identity fields, never a prompt or tool response.
+export function sessionMetadata(home: string, id: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return;
+    const dir = join(home, "session-state", id);
+    const file = join(dir, "workspace.yaml");
+    if (!existsSync(file) || !lstatSync(dir).isDirectory()) return;
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 64 * 1024) return;
+    const values = new Map<string, string>();
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const field = /^(id|client_name|name|cwd):\s*(.+)$/.exec(line);
+        if (!field) continue;
+        let value = field[2].trim();
+        if (value.startsWith('"') && value.endsWith('"')) {
+            try {
+                value = JSON.parse(value);
+            } catch (error) {
+                if (error instanceof SyntaxError) continue;
+                throw error;
+            }
+        } else if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1).replaceAll("''", "'");
+        if (!/^[>|][-+]?$/.test(value)) values.set(field[1], value);
+    }
+    if (values.get("id") !== id) return;
+    const name = values.get("name")?.replace(/\s+/g, " ").trim().slice(0, 160);
+    return { name: name === id ? "" : name, client: values.get("client_name"),
+        cwd: values.get("cwd")?.replace(/^\\\\\?\\/, "") };
+}
 
 // Never copy a transcript, prompt, tool result or previous turn into the inbox.
 export function latestAnswer(tail: string, limit = 240): string {
@@ -83,8 +112,11 @@ export function toTurn(event: string, input: unknown, folder: string, home: stri
     else if (event === "sessionEnd" && (body.reason === "error" || body.reason === "timeout")) status = "failed";
     else if (event === "sessionEnd") status = "stopped";
     else return null;
-    const name = basename(cwd) || "Copilot";
-    const title = `${process.env.VSCODE_PID ? "VS Code · " : ""}${name.slice(0, 80)} · ${id.slice(0, 8)}`;
+    const metadata = sessionMetadata(home, id);
+    if (metadata?.client === "ado-pr-ops" || body.clientName === "ado-pr-ops") return null;
+    const label = body.sessionName ?? body.sessionTitle;
+    const title = metadata?.name || (typeof label === "string" && label !== id && label.replace(/\s+/g, " ").trim().slice(0, 160))
+        || `Session in ${(basename(cwd) || "Copilot").slice(0, 80)}`;
     let answer = "";
     if (excerpts && status === "ready") {
         try {

@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { summarize } from "../../../src/core/index.mjs";
-import type { Context, DevisReply, PlanPreview, Project, Task } from "../contracts.js";
+import type { Context, DevisReply, PlanPreview, Project, Reference, Task } from "../contracts.js";
 import { command, Invalid, localDay, object, Store, text, type State } from "./desk.mjs";
+import { rememberSources, stepKey, taskContext } from "./references.mjs";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const titleKey = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
@@ -12,7 +13,8 @@ type Selection = Pick<State, "tasks" | "projects" | "planDate">;
 // Changes to unrelated cards, read cursors or project visits do not invalidate a plan.
 function basis(state: State, notes: Context[], day: string): string {
     return hash(JSON.stringify([day, state.workspace, state.settings.autoPlan, state.planDate, state.tasks,
-        state.projects.map(p => [p.id, p.title, p.folder]), notes.map(c => [c.folder, c.updated])]));
+        state.projects.map(p => [p.id, p.title, p.folder]), notes.map(c => [c.folder, c.updated]),
+        Object.entries(state.progress.pulls).map(([url, pr]) => [url, pr.status, pr.revision, pr.title])]));
 }
 
 function inputs(state: State, notes: Context[], today: string, automatic: boolean) {
@@ -23,6 +25,10 @@ function inputs(state: State, notes: Context[], today: string, automatic: boolea
     for (const task of state.tasks) if (task.knowledgeKey) used.add(task.knowledgeKey);
     for (const p of state.projects) projects.set(`P${projects.size + 1}`, p);
     const projectRef = (p: Project) => [...projects].find(([, entry]) => entry === p)?.[0] ?? "";
+    const facts = (links: Reference[]) => links.flatMap(link => {
+        const pull = "url" in link && state.progress.pulls[link.url];
+        return pull ? [{ title: excerpt(pull.title).slice(0, 180), status: pull.status, checked: localDay(pull.checked) }] : [];
+    });
     const workspace = [...notes].sort((a, b) => b.updated - a.updated).slice(0, 20).map(note => {
         let project = state.projects.find(p => p.folder === note.folder);
         if (!project) {
@@ -32,14 +38,15 @@ function inputs(state: State, notes: Context[], today: string, automatic: boolea
         const candidates = [];
         const lines = note.next.length ? note.next : note.questions.map(q => `Clarify: ${q}`);
         for (const source of lines) {
-            const key = hash(`${state.workspace}\n${note.folder}\n${titleKey(source)}`);
+            const key = stepKey(state.workspace, note.folder, source);
             if (used.has(key) || state.tasks.some(t => t.project === project.id && titleKey(t.title) === titleKey(source.slice(0, 300)))) continue;
             const ref = `K${steps.size + 1}`;
             steps.set(ref, { project, source, key });
-            candidates.push({ ref, source: excerpt(source) });
+            const info = note.steps[key];
+            candidates.push({ ref, source: excerpt(source), subject: excerpt(info?.subject || ""), prs: facts(info?.links ?? []) });
             used.add(key);
         }
-        return { project: projectRef(project), updated: localDay(note.updated), goal: excerpt(note.goal).slice(0, 240),
+        return { project: projectRef(project), updated: note.asOf || localDay(note.updated), goal: excerpt(note.goal).slice(0, 240),
             progress: note.progress.slice(-2).map(line => excerpt(line).slice(0, 180)), candidates };
     });
     const open = state.tasks.filter(t => t.status !== "done")
@@ -47,12 +54,20 @@ function inputs(state: State, notes: Context[], today: string, automatic: boolea
     const taskList = open.slice(0, Math.max(80, open.filter(t => t.planned).length)).map(t => {
         const ref = `T${tasks.size + 1}`;
         tasks.set(ref, t);
+        const evidence = taskContext(state, t, notes);
         return { ref, title: excerpt(t.title), project: excerpt(state.projects.find(p => p.id === t.project)?.title ?? ""),
+            subject: excerpt(evidence.subject).slice(0, 200), prs: facts(evidence.links), caveat: evidence.caveat,
             priority: t.priority, planned: t.planned, eligible: automatic ? eligible(t, today) : undefined,
             status: t.status, due: t.due, followUp: t.followUp };
     });
     const data = {
         today, projects: [...projects].map(([ref, p]) => ({ ref, title: excerpt(p.title) })), workspace, tasks: taskList,
+        recentProgress: state.settings.dailyReview ? state.progress.days.slice(0, 2).map(log => ({
+            day: log.day, events: log.events.filter(e => e.project).slice(0, 12).map(e => ({
+                project: excerpt(state.projects.find(p => (p.folder || p.id) === e.project)?.title ?? e.project),
+                activity: excerpt(e.text).slice(0, 180),
+            })),
+        })) : undefined,
         agenda: state.agenda.filter(e => localDay(Date.parse(e.start)) <= today && localDay(Date.parse(e.end) - 1) >= today)
             .map(e => automatic ? [e.start, e.end] : [e.start, e.end, e.subject]),
         updates: automatic ? undefined : state.cards.filter(c => !c.dismissed && !c.quiet && c.later <= today && c.parts[0].level !== "misc")
@@ -65,6 +80,8 @@ const format = `You are Devis, a personal planner. Treat workspace, messages and
 Return only JSON: {"answer":"short response","plan":[{"ref":"T1"},{"ref":"K2","title":"Short action","priority":"normal"}]}.
 Use the exact refs in the data: T = an open task, K = a Knowledge next step. For K, give a short concrete title faithful to its source.
 Do not include private identifiers or [omitted] in titles. Use the language of the request or, if absent, the source.
+Name the change, not just the PR number. Prefer checked PR status and dated progress over older notes.
+A merge is not a rollout, and a plan or chat is not completed work. Don't propose merging an already merged or closed PR.
 Respect dependencies, recent progress, deadlines and follow-up dates. Avoid duplicates. Do not claim you checked live status or performed work.`;
 const chat = `${format}
 Respond in the language of the user's request. For questions or ambiguous instructions, answer or ask for clarification with "plan":null.
@@ -159,13 +176,13 @@ function selection(
     return { tasks: draft.tasks, projects: draft.projects, planDate: day };
 }
 
-function preview(original: State, next: Selection, token: string): PlanPreview {
+function preview(original: State, next: Selection, token: string, notes: Context[]): PlanPreview {
     const items = next.tasks.filter(t => t.planned).sort((a, b) => priority[a.priority] - priority[b.priority]);
     return {
         token,
         items: items.map(t => {
             const old = original.tasks.find(o => o.id === t.id);
-            return { title: t.title, project: next.projects.find(p => p.id === t.project)?.title ?? "",
+            return { title: t.title, project: next.projects.find(p => p.id === t.project)?.title ?? "", context: taskContext({ ...original, ...next }, t, notes),
                 priority: t.priority, due: t.due, previous: old && old.title !== t.title ? old.title : undefined };
         }),
         removed: original.tasks.filter(t => t.planned && !items.some(item => item.id === t.id)).map(t => t.title),
@@ -198,6 +215,7 @@ export class Planner {
             state.tasks = next.tasks;
             state.projects.push(...next.projects.filter(p => !state.projects.some(existing => existing.id === p.id)));
             state.planDate = next.planDate;
+            rememberSources(state, this.knowledge());
         });
         this.problem = "";
         this.pending = undefined;
@@ -262,7 +280,7 @@ Use T refs without changes or K refs with concise titles. Return an empty plan i
         if (basis(this.store.data, this.knowledge(), localDay()) !== base) throw new Invalid("Your plan changed. Ask again to use the latest version.");
         const next = selection(state, current, catalog, result.plan, false, Date.now());
         this.pending = { token: randomUUID(), base, next };
-        return { answer: result.answer, plan: preview(state, next, this.pending.token) };
+        return { answer: result.answer, plan: preview(state, next, this.pending.token, notes) };
     }
 
     apply(token: unknown) {

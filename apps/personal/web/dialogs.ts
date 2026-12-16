@@ -1,5 +1,5 @@
 import type { Card, PlanPreview, Project, Snapshot, Task } from "../contracts.js";
-import { ago, button, external, h, level, pending, prettyDate, priorityOrder, tool } from "./view.js";
+import { ago, button, empty, external, h, level, pending, prettyDate, priorityOrder, sessionAction, tool, workContext } from "./view.js";
 
 export function sheet(title: string, content: string, form = "", submit = "", left = ""): string {
   return `<div class="sheet-title"><h2 id="sheet-title">${h(title)}</h2>${tool("close", "Close", "close")}</div>
@@ -18,6 +18,7 @@ export function taskEditor(s: Snapshot, task: Partial<Task>, card = ""): string 
   return sheet(task.id ? "Task" : "New task", `
     ${hidden("id", task.id || "")}${hidden("card", card)}
     <label>Task<input name="title" value="${h(task.title ?? "")}" placeholder="What needs to move forward?" maxlength="300" required autofocus></label>
+    ${task.id ? workContext(s, s.taskContext[task.id]) : ""}
     <div class="fields">
       <label>Project<select name="project">${options([["", "Standalone"], ...s.projects.map(p => [p.id, p.title])], task.project ?? "")}</select></label>
       <label>Priority<select name="priority">${options([["high", "High"], ["normal", "Normal"], ["low", "Low"]], task.priority ?? "normal")}</select></label>
@@ -53,13 +54,13 @@ export function planEditor(s: Snapshot): string {
   const entries = s.tasks.filter(t => t.status !== "done").sort(priorityOrder);
   const suggested = (t: Task) => !t.planned && (pending(t, s.today) || (!!t.due && t.due <= s.today) || (t.priority === "high" && t.status !== "waiting"));
   const list = (tasks: Task[], label: string) => tasks.length ? `<h3>${label}</h3>${tasks.map(t => `
-    <label class="option">
+    <div class="plan-choice"><label class="option">
       <input name="chosen" type="checkbox" value="${h(t.id)}" ${t.planned ? "checked" : ""}>
       <span>${h(t.title)}<small>${h([
         s.projects.find(p => p.id === t.project)?.title, pending(t, s.today) ? "Follow up" : "",
         t.due ? `Due ${prettyDate(t.due)}` : "", t.priority === "high" ? "High priority" : "",
       ].filter(Boolean).join(" · "))}</small></span>
-    </label>`).join("")}` : "";
+    </label>${workContext(s, s.taskContext[t.id])}</div>`).join("")}` : "";
   return sheet("Plan today", `<p>Keep what still matters. Only the tasks you select will be in your plan.</p>
     ${list(entries.filter(t => t.planned), "Carried forward")}
     ${list(entries.filter(suggested), "Worth considering")}
@@ -81,14 +82,38 @@ export function askEditor(s: Snapshot, planning: boolean): string {
     "ask", "Send");
 }
 
-export function planPreview(plan: PlanPreview): string {
+export function planPreview(s: Snapshot, plan: PlanPreview): string {
   const rows = plan.items.map(item => {
     const meta = [item.project, `${item.priority} priority`, item.due && `Due ${prettyDate(item.due)}`].filter(Boolean);
-    return `<li>${item.previous ? `<del>${h(item.previous)}</del> ` : ""}${h(item.title)}<small>${h(meta.join(" · "))}</small></li>`;
+    return `<li>${item.previous ? `<del>${h(item.previous)}</del> ` : ""}${h(item.title)}<small>${h(meta.join(" · "))}</small>
+      ${workContext(s, item.context)}</li>`;
   });
   return `<h3>Proposed plan</h3>${rows.length ? `<ol>${rows.join("")}</ol>` : "<p>No tasks scheduled for today.</p>"}
     ${plan.removed.length ? `<small>Off today's plan, not deleted:</small><ul>${plan.removed.map(t => `<li>${h(t)}</li>`).join("")}</ul>` : ""}
     <div class="actions">${button("apply-plan", "Apply to Today", plan.token, "primary", "check")}${button("discard-plan", "Discard", "", "text")}</div>`;
+}
+
+export function history(s: Snapshot, project?: Project): string {
+  const days = s.progress.days.map(day => {
+    const events = day.events.filter(e => !project || e.project === (project.folder || project.id));
+    if (!events.length) return "";
+    return `<article><h3>${day.day === s.today ? "Today" : prettyDate(day.day)}</h3>
+      ${!project && day.summary ? `<p class="answer">${h(day.summary)}</p>` : ""}
+      ${!project && day.problem ? `<small class="danger">${h(day.problem)}</small>` : ""}
+      ${events.map(event => {
+        const stamp = new Date(event.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+        const name = project ? "" : s.projects.find(p => (p.folder || p.id) === event.project)?.title || event.project;
+        const card = event.card && s.cards.find(c => c.id === event.card);
+        const task = s.tasks.find(t => t.id === event.key);
+        const link = event.url ? external(event.url, event.text) : card ? button("card", event.text, card.id, "text") :
+          task ? button("task", event.text, task.id, "text") : h(event.text);
+        return `<div class="activity"><time>${h(stamp)}</time><div>${name ? `<small>${h(name)}</small>` : ""}${link}</div></div>`;
+      }).join("")}</article>`;
+  }).join("");
+  return sheet(project?.title || "Daily check-in", `
+    <small>Last 7 days · Latest update per item each day. A merge doesn't confirm a rollout.</small>
+    ${s.progress.problem ? `<p class="warning">${h(s.progress.problem)}</p>` : ""}
+    ${days || empty("No activity recorded yet.")}`);
 }
 
 export function cardDetails(s: Snapshot, card: Card): string {
@@ -98,11 +123,11 @@ export function cardDetails(s: Snapshot, card: Card): string {
   const actions = linked ? button("task", `Open task · ${linked.title}`, linked.id, "primary truncate") :
     `${button("take", "Add to plan", card.id, "primary", "plus")}${button("backlog", "Save to backlog", card.id, "outline")}`;
   return sheet(session ? "Copilot activity" : "Review update", `${hidden("card", card.id)}
-    ${card.parts.map(p => `<article><small>${h(p.source)} · ${ago(p.at)}</small><h3>${h(p.title)}</h3>
+    ${card.parts.map(p => `<article><small>${h(p.client || p.source)} · ${ago(p.at)}</small><h3>${h(p.title)}</h3>
       <p>${h(p.detail)}</p>${external(p.url, `Open ${p.source}`)}${p.prUrl && !card.parts.some(other => other.source === "PR") ? external(p.prUrl, "Open PR") : ""}</article>`).join("")}
-    ${session ? `<small>Runtime ID · ${h(card.id.slice(8))}</small><small>A new reply ends one turn. Only you can mark the task done.</small>
-      ${card.sessionLink ? `<a href="${h(card.sessionLink)}" target="_blank" rel="noreferrer">Open in Copilot</a>` : ""}
-      <details><summary>Link a Copilot desktop session</summary><div class="inline">
+    ${session ? `${sessionAction(s, card) || "<small>No matching local session link available.</small>"}
+      <small>${session === "recent" ? "Found in your workspace. Turn status is unavailable." : "A new reply ends one turn. Only you can mark the task done."}</small>
+      <details><summary>Session details and manual link</summary><small>Runtime ID · ${h(card.id.slice(8))}</small><div class="inline">
       <input aria-label="Copilot desktop link" name="sessionLink" value="${h(card.sessionLink || "")}" placeholder="ghapp://sessions/…">
       ${button("session-link", "Save link", card.id, "outline")}</div></details>
       ${session === "ready" && s.settings.excerpts && card.parts[0].detail !== "New reply" ? `
@@ -128,7 +153,8 @@ export function library(s: Snapshot): string {
     ${button("choose", s.workspace ? "Change workspace" : "Choose workspace", "", "outline", "page")}
     ${s.knowledge.length ? `<h3>Knowledge</h3>${s.knowledge.map(c => {
       const project = s.projects.find(p => p.folder === c.folder);
-      return `<div class="inline">${button("document", c.title, `project:${c.folder}`, "text truncate", "page")}
+      return `<div class="inline"><div>${button("document", c.title, `project:${c.folder}`, "text truncate", "page")}
+        <small>${c.asOf ? `As of ${h(c.asOf)}` : `Edited ${ago(c.updated)}`}</small></div>
         ${project ? button("go", "View", project.id, "soft") : button("import", "Track", c.folder, "soft", "plus")}</div>`;
     }).join("")}` : ""}
     ${s.guides.length ? `<h3>NoobsGuide</h3>${s.guides.map(name => button("document", name.replace(/\.md$/i, ""), `guide:${name}`, "text", "open")).join("")}` : ""}
@@ -142,7 +168,7 @@ export function preferences(s: Snapshot): string {
     <h3>Read-only sources</h3>
     <p>Updates are stored on this computer. Devis never posts, votes, starts a review or changes a work item.</p>
     <label>Azure DevOps organizations<input name="orgs" value="${h(c.orgs.join(", "))}" placeholder="Names separated by commas"></label>
-    <small>Uses your local Azure CLI sign-in. Leave blank to pause PR tracking.</small>
+    <small>Uses your local Azure CLI sign-in. Leave blank to pause the assigned and authored PR inbox.</small>
     ${!s.agency ? '<p class="warning">Agency was not found. Microsoft 365 and S360 need Agency on this computer.</p>' : ""}
     ${check("teams", "Teams chats and review requests", c.teams)}
     ${check("mail", "Outlook · Focused mail from people", c.mail)}
@@ -150,13 +176,14 @@ export function preferences(s: Snapshot): string {
     ${check("s360", "S360 action items", c.s360)}
     ${check("summaries", "Summarize messages with Copilot", c.summaries, "Send excerpts of new chats and email to your Copilot for classification. No tools or automatic actions.")}
     <h3>Local Copilot sessions</h3>
-    ${check("hooks", "Follow Copilot activity", c.hooks, "Create a personal devis-personal.json in the Copilot user hooks folder. Records session ID, folder name and turn status for supported local sessions. Turn this off before uninstalling.")}
+    ${check("hooks", "Follow Copilot activity", c.hooks, "Install a personal hook for local turn status. Read session names and launch targets from local Copilot Desktop and VS Code indexes, including today's activity in this workspace. Turn this off before uninstalling.")}
     ${check("excerpts", "Show a short reply preview", c.excerpts, "Read the last answer locally when a matching Copilot transcript is available. No prompts or full transcripts are copied.")}
     ${check("sound", "Notify me when Copilot has a reply", c.sound, "Play the system sound for alerts. Focus mutes all interruptions.")}
     <h3>Local workspace</h3>
     <small id="folder-name">${h(s.workspace || "Link Knowledge, NoobsGuide and ProjectContext. Read only.")}</small>
     <div class="actions">${button("choose", "Choose folder", "", "outline", "page")}${button("disconnect", "Disconnect", "", "text")}</div>
-    ${check("autoPlan", "Plan my day automatically", c.autoPlan, "On first open each day, send short Knowledge excerpts, open tasks and calendar times to Copilot. Keep my own picks and fill up to three spots. Devis may replace its previous picks, never delete tasks.")}
+    ${check("autoPlan", "Plan my day automatically", c.autoPlan, "On first open each day, send short Knowledge excerpts, open tasks, project updates and calendar times to Copilot. Keep my own picks and fill up to three spots. Devis may replace its previous picks, never delete tasks.")}
+    ${check("dailyReview", "Track project progress and review my day", c.dailyReview, "Check PRs linked to tasks and next steps every 30 minutes via gh and Azure CLI. After 18:00 local time or on return, send titles and statuses to Copilot for a short check-in. Keep 7 days locally. No edits to Knowledge.")}
     <h3>Last sync</h3>
     ${Object.entries(s.health).map(([name, status]) => `<div class="sync-info"><strong>${h(name)}</strong><small>${h(status.problem || ago(status.at))}</small></div>`).join("") || "<small>No sources have reported yet.</small>"}
     <hr><small>Closing the window keeps the planner in the system tray. Use Quit to stop it.</small>

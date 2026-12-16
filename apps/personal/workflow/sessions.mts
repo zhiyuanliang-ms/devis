@@ -6,7 +6,7 @@ import type { Turn } from "./session-hook.mjs";
 
 const events = ["userPromptSubmitted", "agentStop", "notification", "errorOccurred", "sessionEnd"];
 const labels: Record<SessionState, string> = {
-    working: "Working", ready: "New reply", input: "Waiting for your input", failed: "Turn failed", stopped: "Stopped",
+    working: "Working", ready: "New reply", input: "Waiting for your input", failed: "Turn failed", stopped: "Stopped", recent: "Recent activity",
 };
 
 export function hookConfig(home: string, folder: string, excerpts: boolean): string {

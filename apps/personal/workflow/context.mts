@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "../contracts.js";
+import { indexReferences, repoAliases } from "./references.mjs";
 
 export interface Library {
     knowledge: Context[];
@@ -12,7 +13,7 @@ export interface Library {
 
 const plain = (line: string) => line.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[`*]/g, "").trim().slice(0, 400);
 
-export function contextFrom(folder: string, markdown: string, updated: number): Context {
+export function contextFrom(folder: string, markdown: string, updated: number, rawSteps = new Map<string, string>()): Context {
     const lines = markdown.replace(/^\uFEFF/, "").split(/\r?\n/);
     const fields = new Map<string, string[]>();
     let section = "";
@@ -28,10 +29,13 @@ export function contextFrom(folder: string, markdown: string, updated: number): 
             const items = fields.get(section) ?? [];
             items.push(sentence);
             fields.set(section, items);
+            if (section === "next steps") rawSteps.set(sentence, content);
+            if (section === "open questions") rawSteps.set(`Clarify: ${sentence}`, content);
         }
     }
     return {
         folder, updated, title: plain(lines.find(line => line.startsWith("# "))?.slice(2) || folder),
+        asOf: markdown.match(/^Last updated:\s*(\d{4}-\d\d-\d\d)/mi)?.[1] ?? "", links: [], steps: {},
         goal: (fields.get("goal") ?? []).join(" ").slice(0, 600),
         progress: (fields.get("progress") ?? []).slice(-4),
         decisions: (fields.get("decisions") ?? []).slice(-3).reverse(),
@@ -47,6 +51,13 @@ export function readLibrary(root: string): Library {
     if (!existsSync(root)) {
         lib.problems.push("Workspace unavailable. Reconnect the folder in Settings.");
         return lib;
+    }
+    let aliases: ReturnType<typeof repoAliases>;
+    try {
+        aliases = repoAliases(root);
+    } catch (error) {
+        lib.problems.push(`Repository links: ${(error as Error).message}`);
+        aliases = new Map();
     }
     for (const name of ["Knowledge", "NoobsGuide", "ProjectContext"]) {
         const base = join(root, name);
@@ -72,8 +83,12 @@ export function readLibrary(root: string): Library {
                         lib.problems.push(`Skipped ${entry.name}: expected a README under 512 KB.`);
                         continue;
                     }
-                    lib.knowledge.push(contextFrom(entry.name, readFileSync(file, "utf8"), stat.mtimeMs));
+                    const raw = readFileSync(file, "utf8");
+                    const steps = new Map<string, string>();
+                    const note = contextFrom(entry.name, raw, stat.mtimeMs, steps);
+                    lib.knowledge.push(note);
                     lib.files.set(`project:${entry.name}`, file);
+                    indexReferences(note, root, raw, steps, aliases, lib.files);
                 } catch (error) {
                     lib.problems.push(`${entry.name}: ${(error as Error).message}`);
                 }

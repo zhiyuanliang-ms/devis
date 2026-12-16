@@ -2,7 +2,48 @@ export type Status = "backlog" | "active" | "waiting" | "done";
 export type Priority = "high" | "normal" | "low";
 export type Level = "urgent" | "action" | "update" | "misc";
 export type Source = "PR" | "Teams" | "Mail" | "Meeting" | "S360" | "Copilot";
-export type SessionState = "working" | "input" | "ready" | "failed" | "stopped";
+export type SessionState = "working" | "input" | "ready" | "failed" | "stopped" | "recent";
+export type SessionClient = "Copilot Desktop" | "VS Code" | "VS Code Insiders";
+
+export type Reference = { label: string; document: string } | { label: string; url: string };
+
+export interface WorkContext {
+    subject: string;
+    links: Reference[];
+    caveat?: string;
+}
+
+export interface PullState {
+    title: string;
+    status: "Open" | "Draft" | "Merged" | "Closed";
+    changed: number;
+    checked: number;
+    revision: string;
+}
+
+export interface ProgressEvent {
+    key: string;
+    at: number;
+    project: string;
+    text: string;
+    url?: string;
+    card?: string;
+}
+
+export interface DayReview {
+    day: string;
+    events: ProgressEvent[];
+    summary?: string;
+    summarizedAt?: number;
+    problem?: string;
+}
+
+export interface Progress {
+    pulls: Record<string, PullState>;
+    days: DayReview[];
+    checked: number;
+    problem: string;
+}
 
 export interface Task {
     id: string;
@@ -18,6 +59,7 @@ export interface Task {
     links: string[];
     changed: number;
     knowledgeKey?: string;
+    origin?: WorkContext;
     autoPlanned?: boolean;
 }
 
@@ -38,6 +80,9 @@ export interface Context {
     next: string[];
     questions: string[];
     updated: number;
+    asOf: string;
+    links: Reference[];
+    steps: Record<string, WorkContext>;
 }
 
 export interface Notice {
@@ -51,6 +96,7 @@ export interface Notice {
     url: string;
     level: Level;
     session?: SessionState;
+    client?: SessionClient;
     resolved?: boolean;
     prUrl?: string;
 }
@@ -78,6 +124,7 @@ export interface Appointment {
 export interface Settings {
     orgs: string[];
     autoPlan: boolean;
+    dailyReview: boolean;
     teams: boolean;
     mail: boolean;
     calendar: boolean;
@@ -105,6 +152,7 @@ export interface Desk {
     workspace: string;
     settings: Settings;
     health: Record<string, Health>;
+    progress: Progress;
 }
 
 export interface Snapshot extends Desk {
@@ -117,11 +165,14 @@ export interface Snapshot extends Desk {
     agency: boolean;
     version: string;
     planning: { running: boolean; problem: string };
+    taskContext: Record<string, WorkContext>;
+    trackedPulls: Record<string, string>;
+    reviewing: boolean;
 }
 
 export interface PlanPreview {
     token: string;
-    items: { title: string; project: string; priority: Priority; due: string; previous?: string }[];
+    items: { title: string; project: string; priority: Priority; due: string; previous?: string; context: WorkContext }[];
     removed: string[];
 }
 
@@ -131,7 +182,7 @@ export interface DevisReply {
 }
 
 export type Command =
-    | { kind: "task"; task: Omit<Task, "changed" | "links" | "knowledgeKey" | "autoPlanned">; card?: string }
+    | { kind: "task"; task: Omit<Task, "changed" | "links" | "knowledgeKey" | "origin" | "autoPlanned">; card?: string }
     | { kind: "link"; id: string; card: string; remove?: boolean }
     | { kind: "session-link"; id: string; link: string }
     | { kind: "toggle"; id: string; field: "done" | "planned" }

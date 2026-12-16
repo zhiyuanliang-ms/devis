@@ -4,20 +4,26 @@ import { agencyExePath, stopCopilotClient, summarize } from "../../src/core/inde
 import { BodyTooLargeError, readBody, sendJson } from "../../src/http.mjs";
 import { startServer } from "../../src/server.mjs";
 import type { Notice, Snapshot } from "./contracts.js";
-import { command, Invalid, localDay, object, receive, settings, Store, text, type State } from "./workflow/desk.mjs";
+import { command, desktopLink, emptyProgress, Invalid, localDay, object, receive, settings, Store, text, type State } from "./workflow/desk.mjs";
 import { readLibrary } from "./workflow/context.mjs";
 import { Planner } from "./workflow/planner.mjs";
+import { checkPull, ProgressTracker, projectPulls, recordProgress } from "./workflow/progress.mjs";
+import { rememberSources, taskContext } from "./workflow/references.mjs";
 import { collectTurns, configureHooks, hookConfig } from "./workflow/sessions.mjs";
+import { refreshSessionNames, sessionCatalog } from "./workflow/session-catalog.mjs";
 import { replyForSummary } from "./workflow/session-hook.mjs";
 import { feeds, type Reading } from "./workflow/sources.mjs";
 
 export interface Host {
     data: string;
     copilotHome: string;
+    appData?: string;
     version: string;
     planWorkspace?: string;
+    dailyReview?: boolean;
     chooseWorkspace(): Promise<string | null>;
     openDocument(path: string): Promise<void>;
+    openSession(href: string): Promise<void>;
     notify(notice: Notice, sound: boolean): void;
 }
 
@@ -57,7 +63,7 @@ export function applyReading(state: State, name: string, result: Reading, now: n
     return receive(state, result.notices, now);
 }
 
-export async function startDesk(host: Host, planningModel = summarize) {
+export async function startDesk(host: Host, planningModel = summarize, lookupPull = checkPull) {
     const store = new Store(host.data);
     const root = host.planWorkspace;
     if (root) {
@@ -70,12 +76,19 @@ export async function startDesk(host: Host, planningModel = summarize) {
             });
         }
     }
+    if (host.dailyReview && !store.data.settings.dailyReview) {
+        if (!store.data.workspace) throw new Invalid("Choose a workspace before enabling project tracking.");
+        store.change(state => { state.settings.dailyReview = true; });
+    }
     let library = readLibrary(store.data.workspace);
     const planner = new Planner(store, () => library.knowledge, planningModel);
+    const tracker = new ProgressTracker(store, () => library.knowledge, lookupPull, planningModel);
+    let planAfterCheck = false;
     let busy = false;
     let closed = false;
     let reads = new AbortController();
     let sessionProblem = "";
+    let catalogProblem = "";
     let saveProblem = "";
 
     function snapshot(): Snapshot {
@@ -85,11 +98,17 @@ export async function startDesk(host: Host, planningModel = summarize) {
         const health = Object.fromEntries(Object.entries(data.health).filter(([key]) => enabled.has(key)));
         if (library.problems.length) health.Context = { at: Date.now(), problem: library.problems.join(" ") };
         if (sessionProblem) health.Copilot = { at: Date.now(), problem: sessionProblem };
+        if (catalogProblem) health["Session names"] = { at: Date.now(), problem: catalogProblem };
+        if (data.settings.dailyReview && (data.progress.checked || tracker.problem)) {
+            health.Progress = { at: data.progress.checked, problem: tracker.problem || data.progress.problem || data.progress.days[0]?.problem || "" };
+        }
         if (saveProblem) health.Storage = { at: Date.now(), problem: saveProblem };
         return {
             ...data, health, revision: store.revision, syncing: busy, today: localDay(), agency: !!agencyExePath(), version: host.version,
             knowledge: library.knowledge, guides: library.guides, hasProjectContext: library.hasProjectContext,
-            planning: planner.status,
+            planning: planner.status, reviewing: tracker.running,
+            taskContext: Object.fromEntries(data.tasks.map(t => [t.id, taskContext(data, t, library.knowledge)])),
+            trackedPulls: Object.fromEntries(projectPulls(data, library.knowledge)),
         };
     }
 
@@ -98,10 +117,17 @@ export async function startDesk(host: Host, planningModel = summarize) {
         if (latest && !closed && !store.data.focus) host.notify(latest, store.data.settings.sound);
     }
 
-    function readSessions() {
+    function readSessions(scan = false) {
         if (closed || !store.data.settings.hooks) return;
         try {
-            notify(collectTurns(store, host.data));
+            const before = store.revision;
+            const alerts = collectTurns(store, host.data);
+            if (scan || before !== store.revision) {
+                const issue = refreshSessionNames(store, host.copilotHome, host.appData).join(" ");
+                if (catalogProblem !== issue) store.revision++;
+                catalogProblem = issue;
+            }
+            notify(alerts.map(n => store.data.cards.find(c => c.id === n.group)?.parts[0] ?? n));
         } catch (error) {
             if (sessionProblem !== message(error)) store.revision++;
             sessionProblem = message(error);
@@ -124,7 +150,18 @@ export async function startDesk(host: Host, planningModel = summarize) {
                 sessionProblem = message(error);
             }
             if (previous !== sessionProblem) store.revision++;
+            readSessions(true);
         }
+    }
+
+    function checkProjects(mode: "auto" | "refresh" | "review", plan = false) {
+        planAfterCheck ||= plan;
+        if (tracker.running) return;
+        void tracker.check(mode).then(() => {
+            if (closed || tracker.running || !planAfterCheck) return;
+            planAfterCheck = false;
+            void planner.start();
+        });
     }
 
     async function refresh(manual: boolean) {
@@ -187,17 +224,27 @@ export async function startDesk(host: Host, planningModel = summarize) {
                 res.once("close", () => { if (!res.writableFinished) reply.abort(); });
                 switch (url.pathname) {
                     case "/api/change":
-                        store.change(state => command(state, input, library.knowledge.map(c => c.folder)));
+                        store.change(state => {
+                            command(state, input, library.knowledge.map(c => c.folder));
+                            if (input.kind === "task") rememberSources(state, library.knowledge);
+                            if (["task", "toggle", "link", "plan"].includes(String(input.kind))) recordProgress(state, library.knowledge);
+                        });
                         if (store.data.planDate === localDay() && (planner.status.running || planner.status.problem)) planner.reset();
                         break;
                     case "/api/refresh":
                         checkContext();
+                        checkProjects("refresh");
                         schedule(true);
+                        break;
+                    case "/api/review":
+                        if (!store.data.settings.dailyReview) throw new Invalid("Enable project tracking in Settings first.");
+                        checkContext();
+                        checkProjects("review");
                         break;
                     case "/api/settings": {
                         const next = settings(input);
                         const previous = store.data.settings;
-                        if (next.autoPlan && !store.data.workspace) throw new Invalid("Choose a workspace before enabling daily planning.");
+                        if ((next.autoPlan || next.dailyReview) && !store.data.workspace) throw new Invalid("Choose a workspace before enabling planning or tracking.");
                         configureHooks(host.copilotHome, host.data, previous, next);
                         try {
                             store.change(state => {
@@ -213,11 +260,11 @@ export async function startDesk(host: Host, planningModel = summarize) {
                             configureHooks(host.copilotHome, host.data, next, previous);
                             throw error;
                         }
-                        sessionProblem = "";
-                        if (previous.autoPlan !== next.autoPlan) {
-                            planner.reset();
-                            void planner.start();
-                        }
+                        sessionProblem = catalogProblem = "";
+                        if (previous.dailyReview !== next.dailyReview || previous.hooks !== next.hooks) tracker.stop();
+                        if (previous.autoPlan !== next.autoPlan || previous.dailyReview !== next.dailyReview) planner.reset();
+                        checkContext();
+                        checkProjects(next.dailyReview && !previous.dailyReview ? "refresh" : "auto", true);
                         reads.abort();
                         reads = new AbortController();
                         schedule(true);
@@ -229,7 +276,11 @@ export async function startDesk(host: Host, planningModel = summarize) {
                         store.change(state => {
                             state.workspace = folder;
                             state.settings.autoPlan = false;
+                            state.settings.dailyReview = false;
+                            state.progress = emptyProgress();
+                            for (const task of state.tasks) delete task.origin;
                         });
+                        tracker.stop();
                         planner.reset();
                         checkContext();
                         break;
@@ -238,6 +289,22 @@ export async function startDesk(host: Host, planningModel = summarize) {
                         const file = readLibrary(store.data.workspace).files.get(text(input.id, "a document id", 300, true));
                         if (!file) throw new Invalid("Document no longer available.");
                         await host.openDocument(file);
+                        break;
+                    }
+                    case "/api/session": {
+                        const card = store.data.cards.find(c => c.id === input.id);
+                        if (!card?.parts[0].session || !card.id.startsWith("session:")) throw new Invalid("Session no longer available.");
+                        if (card.sessionLink && desktopLink.test(card.sessionLink)) {
+                            await host.openSession(card.sessionLink);
+                            break;
+                        }
+                        if (!store.data.settings.hooks) throw new Invalid("Session tracking is paused.");
+                        const { sessions, problems } = sessionCatalog(host.copilotHome, host.appData, store.data.workspace, [card], Date.now());
+                        const target = sessions.get(card.id.slice(8));
+                        if (!target || target.client !== card.parts[0].client) {
+                            throw new Invalid(problems[0] || "No matching local session. Refresh or link it manually.");
+                        }
+                        await host.openSession(target.href);
                         break;
                     }
                     case "/api/ask":
@@ -280,22 +347,22 @@ export async function startDesk(host: Host, planningModel = summarize) {
     });
 
     checkContext();
-    readSessions();
     schedule();
-    void planner.start();
+    checkProjects("auto", true);
     const turns = setInterval(readSessions, 2000);
-    const scans = setInterval(() => { checkContext(); schedule(); }, minute);
+    const scans = setInterval(() => { checkContext(); checkProjects("auto"); schedule(); }, minute);
     return {
         url: server.url,
         activate() {
-            if (!closed && store.data.settings.autoPlan && store.data.planDate !== localDay()) {
+            if (!closed && (store.data.settings.dailyReview || (store.data.settings.autoPlan && store.data.planDate !== localDay()))) {
                 checkContext();
-                void planner.start();
+                checkProjects("auto", true);
             }
         },
         async close() {
             closed = true;
             planner.reset();
+            tracker.stop();
             reads.abort();
             clearInterval(turns);
             clearInterval(scans);

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as core from "../../../src/core/index.mjs";
 import type { Appointment, Level, Notice, Settings } from "../contracts.js";
 import type { State } from "./desk.mjs";
+import { prUrl } from "./references.mjs";
 
 type SourceName = "Teams" | "Mail" | "Calendar" | "S360" | `ADO: ${string}`;
 export interface Reading {
@@ -16,8 +17,6 @@ export type Feed = { name: SourceName; read: () => Promise<Reading> };
 
 const key = (input: string) => createHash("sha256").update(input).digest("hex").slice(0, 24);
 const prKey = (org: string, id: number) => `pr:${org.toLowerCase()}:${id}`;
-const prUrl = (ref: core.PrRef) =>
-    `https://dev.azure.com/${encodeURIComponent(ref.org)}/${encodeURIComponent(ref.project)}/_git/${encodeURIComponent(ref.repo)}/pullrequest/${ref.prId}`;
 const short = (text: string, max = 180) => text.replace(/\s+/g, " ").trim().slice(0, max);
 const problem = (e: unknown) => short(e instanceof Error ? e.message : String(e), 240);
 

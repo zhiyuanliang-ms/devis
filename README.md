@@ -16,6 +16,12 @@ On first open or focus each local day, Devis sends short `Knowledge` excerpts, o
 
 Click a task to edit or delete it. The **×** on the row removes it from today only. In **Ask Devis**, type or dictate with Win+H, for example, “Put the review first and take the last item off today.” Refine the draft, then choose **Apply to Today**. Questions don't change your plan. This sends your request, recent turns, schedule, open tasks, recent updates and short workspace excerpts to Copilot, with tools disabled.
 
+Plans, previews and tasks link back to relevant PRs, design notes and Knowledge. Devis resolves links from the source step, linked activity and task notes, not from model-generated destinations. It recognizes GitHub and Azure DevOps PR URLs, `owner/repo#123`, and unambiguous repository aliases from local Git origins. Relative Markdown links open only existing files inside the project's Knowledge folder.
+
+Enable **Track project progress and review my day** in Settings (or pass `--daily-review` with a connected workspace). Devis checks PRs on current tasks and next steps via the signed-in `gh` and Azure CLI every 30 minutes while running, separately from the PR inbox. **Projects → Project activity** shows the last verified PR status alongside dated Knowledge. A merged PR is not evidence of a rollout.
+
+**Today → Daily check-in** keeps seven days of activity locally. After 18:00 local time, or with **Review now**, Copilot summarizes task, PR, session and note titles and statuses, not transcripts. Late work or a missed evening is picked up on the next day's check. **History** shows the underlying updates even if the summary is unavailable. Disconnecting the workspace clears its progress history.
+
 ### Other sources
 
 In **Settings**, choose sources individually. Nothing is connected by default.
@@ -23,7 +29,8 @@ In **Settings**, choose sources individually. Nothing is connected by default.
 - Enter Azure DevOps organization names for assigned and authored PRs (`az login`). Teams, Outlook, calendar and S360 use your local Agency MCP servers. The planner doesn't run reviews, workers or pipelines.
 - Connect a local folder with `Knowledge\<project>\README.md`, `NoobsGuide` and/or `ProjectContext`. Track projects through **Projects → Workspace notes**. Notes are read only.
 - **Follow Copilot activity** installs `devis-personal.json` under your Copilot user hooks directory. Start a new local session with a [compatible Copilot harness](https://code.visualstudio.com/docs/agent-customization/hooks). Hook availability depends on the client and policy. `agentStop` means a turn ended, not task completion. Turn this setting off before uninstalling.
-- Reply previews are optional and local. For a matching local `events.jsonl`, **TL;DR with Copilot** sends the current reply only when clicked. Paste a desktop session link to jump back; the app's session ID can differ from the runtime ID.
+- Activity uses local session names and read-only Copilot Desktop and VS Code (including Insiders) indexes. The arrow opens the original session when the client mapping is unambiguous. **Recent** means the client recorded workspace activity today, not that a turn finished. When no mapping is available, use **Session details and manual link** to paste a Desktop link.
+- Reply previews are optional and local. For a matching local `events.jsonl`, **TL;DR with Copilot** sends the current reply only when clicked.
 - Automatic message summarization sends new message excerpts to Copilot only when enabled. Keep your planner data private; it is stored in `%APPDATA%\Devis Personal`, not the repository.
 
 `npm run check:personal` runs offline workflow and Electron tests. PRs targeting `personal` build an installer artifact. Pushes to `personal` publish a separate [fork prerelease](https://github.com/zhiyuanliang-ms/devis/releases) tagged `personal-v…`. **Settings → Check for updates** finds only personal installers. Installation is manual.
