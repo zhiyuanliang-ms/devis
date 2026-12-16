@@ -184,7 +184,9 @@ export function today(s: Snapshot, arrived: Set<string>): string {
     <div class="headline"><div><h1>Today</h1><p class="date">${h(day)}</p></div>
       <div class="actions">${button("plan", planned ? "Edit plan" : "Plan today", "", "outline", "calendar")}${button("new", "New task", "today", "primary", "plus")}</div>
     </div>
-    <section>${header("My plan", mine.length, button("plan-chat", mine.length ? "Adjust with Devis" : "Plan with Devis", "", "text", "ask"))}
+    <section>${header("My plan", mine.length, `<div class="actions">
+      ${s.removed.length ? button("removed", "Recently removed", "", "text", "clock") : ""}
+      ${button("plan-chat", mine.length ? "Adjust with Devis" : "Plan with Devis", "", "text", "ask")}</div>`)}
       ${s.planning.running || (s.reviewing && !planned && s.settings.autoPlan) ? `<p class="planning" role="status">${icon("ask")} Planning from your workspace…</p>` : ""}
       ${s.planning.problem ? `<div class="planning warning" role="alert">${h(s.planning.problem)}${button("retry-plan", "Retry", "", "text", "sync")}</div>` : ""}
       <div class="surface">${!mine.length && s.planning.running ? "" : taskList(s, mine, "Choose from your backlog or tell Devis what to focus on.")}

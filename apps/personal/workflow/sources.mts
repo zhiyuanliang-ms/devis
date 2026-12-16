@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import * as core from "../../../src/core/index.mjs";
 import type { Appointment, Level, Notice, Settings } from "../contracts.js";
-import type { State } from "./desk.mjs";
+import { linkedCardIds, type State } from "./desk.mjs";
 import { prUrl } from "./references.mjs";
 
 type SourceName = "Teams" | "Mail" | "Calendar" | "S360" | `ADO: ${string}`;
@@ -119,7 +119,7 @@ export function triage(content: string, mine: boolean, summary?: core.ChatSummar
 }
 
 export function workCards(state: State) {
-    const linked = new Set(state.tasks.flatMap(t => t.links));
+    const linked = linkedCardIds(state);
     return state.cards.flatMap(card => {
         if (card.watch || card.quiet || card.dismissed || card.later || linked.has(card.id)) return [card];
         const parts = card.parts.filter(p => !["Mail", "Teams"].includes(p.source) ||

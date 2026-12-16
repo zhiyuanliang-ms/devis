@@ -207,6 +207,10 @@ async function testUI() {
     await until("!document.querySelector('dialog[open]') && document.querySelectorAll('.task').length === 2");
     assert.match(await run("document.querySelector('.task strong').textContent"), /Agree on the preview date/);
     await click(".task [data-action=planned]");
+    await until("document.querySelector('#toast [data-action=recover]') && document.querySelectorAll('.task').length === 1");
+    await click("#toast [data-action=recover]");
+    await until("document.querySelectorAll('.task').length === 2 && !document.querySelector('[data-action=removed]')");
+    await click(".task [data-action=planned]");
     await until("document.querySelectorAll('.task').length === 1");
     await click(".task [data-action=status]");
     await until("document.querySelector('#target').innerText.includes('index migration')");
@@ -231,6 +235,17 @@ async function testUI() {
     await browser.loadURL(desk.url);
     await until("document.querySelector('#quick')");
     assert.equal(await run("document.querySelectorAll('.task').length"), 0, "manual changes stick after reload");
+    await click("[data-action=removed]");
+    await until("document.querySelectorAll('dialog[open] .recovery').length === 2");
+    await screenshot("recently-removed");
+    await click("[data-action=close]");
+    await run(`document.querySelector('[name=question]').value='帮我把误删的plan加回来'; document.querySelector('#ask').requestSubmit()`);
+    await until("document.querySelector('#proposal .recovery [data-action=recover]')");
+    assert.equal(await run("document.querySelectorAll('.task').length"), 0);
+    await click("#proposal .recovery [data-action=recover]");
+    await until("document.querySelector('.task .latest') && !document.querySelector('#proposal .recovery')");
+    assert.equal(await run("document.querySelector('.task .refs a').href"), "https://github.com/demo/index/pull/42");
+    assert.equal(await run("document.querySelectorAll('.task').length"), 1);
     process.stdout.write("Personal Electron workflow passed\n");
 }
 

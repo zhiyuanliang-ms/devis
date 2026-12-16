@@ -1,18 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Desk, Notice, Progress, Settings, Task } from "../contracts.js";
+import type { Desk, Notice, Progress, Settings, Snapshot, Task } from "../contracts.js";
 
 export const emptyProgress = (): Progress => ({ pulls: {}, days: [], checked: 0, problem: "" });
+
+interface Removal {
+    id: string;
+    batch: string;
+    at: number;
+    taskId: string;
+    index: number;
+    deleted?: Task;
+}
 
 export interface State extends Desk {
     dismissedSteps?: string[];
     desktopLauncher?: string;
+    removals: Removal[];
     cursors: { teams: Record<string, string>; inbox: string | null; sent: string | null; mailIds: Record<string, number> };
 }
 
 export const defaults = (): State => ({
-    tasks: [], projects: [], agenda: [], cards: [], planDate: "", workspace: "", health: {},
+    tasks: [], projects: [], agenda: [], cards: [], removals: [], planDate: "", workspace: "", health: {},
     progress: emptyProgress(),
     settings: {
         orgs: [], autoPlan: false, dailyReview: false, teams: false, mail: false, calendar: false, s360: false,
@@ -43,12 +53,15 @@ export class Store {
         this.data.settings.autoPlan ??= false;
         this.data.settings.dailyReview ??= false;
         this.data.progress ??= emptyProgress();
+        this.data.removals ??= [];
+        this.data.removals = recent(this.data);
     }
 
     // Apply each completed read to the latest state, never to a snapshot from before an await.
-    change(apply: (draft: State) => void): void {
+    change(apply: (draft: State) => void, options: { automaticPlan?: boolean } = {}): void {
         const draft = structuredClone(this.data);
         apply(draft);
+        updateRemovals(draft, this.data.tasks, options.automaticPlan);
         writeFileSync(`${this.path}.tmp`, JSON.stringify({ version: 1, data: draft }), { flush: true, mode: 0o600 });
         renameSync(`${this.path}.tmp`, this.path);
         this.data = draft;
@@ -62,6 +75,39 @@ export function localDay(now = Date.now()): string {
 }
 
 export class Invalid extends Error {}
+
+const recent = (state: State, now = Date.now()) => state.removals.filter(r => now - r.at < 30 * 86_400_000);
+
+// Compare committed versions so a chat preview never creates an undo record.
+function updateRemovals(state: State, previous: Task[], automatic: boolean | undefined) {
+    const current = new Map(state.tasks.map(t => [t.id, t]));
+    const now = Date.now();
+    state.removals = recent(state, now).filter(r => {
+        const live = current.get(r.taskId);
+        return r.deleted ? !live : live && !live.planned && live.status !== "done";
+    });
+    if (automatic) return;
+    const removed: Removal[] = [];
+    for (const [index, task] of previous.entries()) {
+        const live = current.get(task.id);
+        if (live && (!task.planned || live.planned || live.status === "done")) continue;
+        removed.push({ id: randomUUID(), batch: removed[0]?.batch ?? randomUUID(), at: now, taskId: task.id, index,
+            deleted: live ? undefined : structuredClone(task) });
+    }
+    state.removals.unshift(...removed);
+}
+
+export function removedItems(state: State): Snapshot["removed"] {
+    return recent(state).map(({ id, batch, at, taskId, deleted }) => {
+        const task = deleted ?? find(state.tasks, taskId);
+        return { id, batch, at, title: task.title, project: state.projects.find(p => p.id === task.project)?.title ?? "",
+            deleted: !!deleted, planned: deleted?.planned ?? true };
+    });
+}
+
+export function linkedCardIds(state: State) {
+    return new Set([...state.tasks.flatMap(t => t.links), ...recent(state).flatMap(r => r.deleted?.links ?? [])]);
+}
 
 export const desktopLink = /^ghapp:\/\/sessions\/[a-z0-9_-]{1,128}$/i;
 
@@ -220,6 +266,29 @@ export function command(state: State, input: unknown, folders: readonly string[]
             state.tasks.splice(state.tasks.indexOf(task), 1);
             return;
         }
+        case "recover": {
+            const items = recent(state, now).filter(r => r.id === b.id || r.batch === b.id);
+            if (!items.length) throw new Invalid("This removal has expired or was already restored.");
+            for (const item of items) {
+                const task = item.deleted ?? find(state.tasks, item.taskId);
+                if (item.deleted) {
+                    const other = state.tasks.find(t => t.id === task.id || (task.knowledgeKey && t.knowledgeKey === task.knowledgeKey));
+                    if (other) throw new Invalid(`Already tracked as "${other.title}".`);
+                    const owner = state.tasks.find(t => t.links.some(id => task.links.includes(id)));
+                    if (owner) throw new Invalid(`Unlink the activity from "${owner.title}" before restoring this task.`);
+                    if (task.knowledgeKey) state.dismissedSteps = state.dismissedSteps?.filter(key => key !== task.knowledgeKey);
+                } else {
+                    state.tasks.splice(state.tasks.indexOf(task), 1);
+                }
+                if (!item.deleted || task.planned) {
+                    plan(task, true, now);
+                    state.planDate = localDay(now);
+                }
+                state.tasks.splice(item.index, 0, task);
+            }
+            state.removals = state.removals.filter(r => !items.includes(r));
+            return;
+        }
         case "project": {
             const p = object(b.project);
             const old = p.id === "" ? null : find(state.projects, p.id);
@@ -290,7 +359,7 @@ export function receive(state: State, notices: Notice[], now = Date.now()): Noti
             alerts.set(card.id, next);
         } else if (next.session) alerts.delete(card.id);
     }
-    const linked = new Set(state.tasks.flatMap(t => t.links));
+    const linked = linkedCardIds(state);
     state.cards = state.cards.filter(c => linked.has(c.id) || c.watch || c.quiet || c.later > localDay(now)
         || now - c.changed < 14 * 86_400_000 || (!c.dismissed && c.parts.some(n => n.level === "action" || n.level === "urgent")));
     return [...alerts.values()];

@@ -70,6 +70,22 @@ export function planEditor(s: Snapshot): string {
     `, "plan", "Set my plan");
 }
 
+export function recoveryList(s: Snapshot): string {
+  const groups = new Map<string, Snapshot["removed"]>();
+  for (const item of s.removed) {
+    if (!groups.has(item.batch)) groups.set(item.batch, []);
+    groups.get(item.batch)!.push(item);
+  }
+  return `<small>Kept on this device for 30 days. Restoring keeps your other tasks.</small>` +
+    [...groups].map(([batch, items]) => `<div class="recovery">
+      <div class="inline"><small>${items[0].deleted ? "Deleted" : "Removed from Today"} · ${ago(items[0].at)}</small>
+        ${items.length > 1 ? button("recover", "Restore all", batch, "text mini") : ""}</div>
+      ${items.map(item => `<div class="inline"><div>${h(item.title)}
+        <small>${h([item.project, item.planned ? "Back to Today" : "Back to Projects"].filter(Boolean).join(" · "))}</small></div>
+        ${button("recover", "Restore", item.id, "soft mini")}</div>`).join("")}
+    </div>`).join("");
+}
+
 export function askEditor(): string {
   return `<div class="chat-head">${icon("ask")}<h2>Ask Devis</h2>${tool("clear-chat", "New conversation", "plus")}</div>
     <form id="ask" data-form="ask">
@@ -91,6 +107,7 @@ export function askEditor(): string {
 export function replyPreview(s: Snapshot, result: DevisReply): string {
   if (result.plan) return planPreview(s, result.plan);
   const discard = button("discard-plan", "Discard", "", "text");
+  if (result.recover) return `<h3>Recently removed</h3>${recoveryList(s)}${button("discard-plan", "Close", "", "text")}`;
   const { update, handoff } = result;
   if (update) return `<h3>${h(update.task)}</h3>
     <small>${h(update.day)} · ${update.document ? `${h(update.document)} → Progress` : "Devis only · No linked Knowledge folder"}</small>

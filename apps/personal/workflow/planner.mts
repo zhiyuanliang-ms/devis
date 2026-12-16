@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { summarize } from "../../../src/core/index.mjs";
 import type { Context, DevisReply, PlanPreview, Project, Reference, Task } from "../contracts.js";
-import { command, Invalid, localDay, object, Store, text, type State } from "./desk.mjs";
+import { command, Invalid, localDay, object, removedItems, Store, text, type State } from "./desk.mjs";
 import { rememberSources, stepKey, taskContext } from "./references.mjs";
 import { handoff, TaskUpdates } from "./updates.mjs";
 
@@ -87,6 +87,8 @@ A merge is not a rollout, and a plan or chat is not completed work. Don't propos
 Respect dependencies, recent progress, deadlines and follow-up dates. Avoid duplicates. Do not claim you checked live status or performed work.`;
 const chat = `${format}
 You are a secretary, not a developer. Only answer questions about this desk, organize plans, record progress or delegate.
+For requests to recover deleted tasks, undo removals or put a removed plan back, return {"recover":true,"plan":null}.
+Devis handles recovery locally. Never recreate a missing item from memory or delegate a plan recovery.
 For assignments to do work (code, PR review, research, translation, troubleshooting, releases, messages or external actions),
 return {"handoff":true,"plan":null}. Do not do the work, give a solution or claim anything started. Scheduling a task is not assigning it.
 For a user reporting progress on one clearly identified existing task, return {"updateRef":"T1","plan":null}. If unsure, ask which task.
@@ -98,7 +100,7 @@ Only for a user-specified new task, use {"ref":"new","title":"...","project":"P1
 If the user asks to move a task first, adjust priority as needed. Never turn an inbox item into work without their request.
 Summarize the proposed changes, not a claim that they have already been applied.`;
 
-function parse(raw: string): { answer: string; plan: unknown[] | null; handoff?: boolean; updateRef?: string } {
+function parse(raw: string): { answer: string; plan: unknown[] | null; handoff?: boolean; updateRef?: string; recover?: boolean } {
     let result;
     try {
         result = object(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")));
@@ -106,10 +108,17 @@ function parse(raw: string): { answer: string; plan: unknown[] | null; handoff?:
         if (!(error instanceof SyntaxError)) throw error;
         throw new Invalid("Copilot did not return a readable plan. Nothing changed. Try again.");
     }
+    if (result.recover === true) return { recover: true, answer: "", plan: null };
     if (result.handoff === true) return { handoff: true, answer: "", plan: null };
     if (result.updateRef) return { updateRef: text(result.updateRef, "a task reference", 24, true), answer: "", plan: null };
     if (result.plan !== null && !Array.isArray(result.plan)) throw new Invalid("Missing plan. Nothing changed.");
     return { answer: text(result.answer, "a reply", 4000, true), plan: result.plan };
+}
+
+function recoveryReply(state: State, question: string): DevisReply {
+    const chinese = /\p{Script=Han}/u.test(question);
+    if (!removedItems(state).length) return { answer: chinese ? "最近 30 天没有可恢复的任务。" : "No recoverable tasks from the last 30 days." };
+    return { recover: true, answer: chinese ? "下面是最近移除的任务，选择要恢复的原任务。" : "Choose the original task or group to restore." };
 }
 
 function eligible(t: Task, day: string) {
@@ -221,13 +230,13 @@ export class Planner {
         this.store.revision++;
     }
 
-    private write(next: Selection) {
+    private write(next: Selection, automaticPlan = false) {
         this.store.change(state => {
             state.tasks = next.tasks;
             state.projects.push(...next.projects.filter(p => !state.projects.some(existing => existing.id === p.id)));
             state.planDate = next.planDate;
             rememberSources(state, this.knowledge());
-        });
+        }, { automaticPlan });
         this.problem = "";
         this.pending = undefined;
     }
@@ -256,7 +265,7 @@ Use T refs without changes or K refs with concise titles. Return an empty plan i
             if (run.signal.aborted || this.store.data.planDate === day) return;
             if (basis(this.store.data, this.knowledge(), localDay()) !== base) throw new Invalid("Your work changed during planning. Retry to use the new context.");
             if (!result.plan) throw new Invalid("Copilot did not provide a daily plan.");
-            this.write(selection(state, state, catalog, result.plan, true, Date.now()));
+            this.write(selection(state, state, catalog, result.plan, true, Date.now()), true);
         } catch (error) {
             if (!run.signal.aborted) this.problem = (error instanceof Error ? error.message : String(error)).slice(0, 300);
         } finally {
@@ -275,6 +284,10 @@ Use T refs without changes or K refs with concise titles. Return an empty plan i
 
     async ask(question: string, token: unknown, signal: AbortSignal, history: unknown = []): Promise<DevisReply> {
         const state = this.store.data;
+        if (/计划|任务|待办|plans?|tasks?|to-?dos?/i.test(question)
+            && /误删|错删|删错|找回|恢复|加回来|撤销删除|\b(restore|recover|undo|bring back|add back)\b/i.test(question)) {
+            return recoveryReply(state, question);
+        }
         const day = localDay();
         const notes = this.knowledge();
         const base = basis(state, notes, day);
@@ -287,6 +300,7 @@ Use T refs without changes or K refs with concise titles. Return an empty plan i
         });
         const result = parse(await this.model(JSON.stringify({ conversation, request: question, data: catalog.data }), chat, { signal }));
         signal.throwIfAborted();
+        if (result.recover) return recoveryReply(this.store.data, question);
         if (result.handoff) return handoff(question, state.workspace);
         if (result.updateRef) {
             const task = catalog.tasks.get(result.updateRef);

@@ -94,7 +94,11 @@ section + section { margin-top: 24px }
 .section-head { display: flex; align-items: center; gap: 8px; min-height: 29px; border-bottom: 1px solid var(--line); margin-bottom: 4px }
 .section-head h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .55px; overflow-wrap: anywhere }
 .count { color: #f8f8f8; background: #616161 }
-.section-head :is(button, a) { margin-left: auto; font-size: 12px }
+.section-head > :is(button, a, .actions) { margin-left: auto; font-size: 12px }
+.section-head .actions { justify-content: flex-end; gap: 2px }
+.recovery { padding: 8px 0; border-top: 1px solid var(--border) }
+.recovery .inline + .inline { margin-top: 6px }
+.recovery .inline > div { min-width: 0; overflow-wrap: anywhere }
 .planning { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--muted); overflow-wrap: anywhere }
 .planning svg, .auto-pick { color: var(--link) }
 .auto-pick { display: flex }
@@ -260,6 +264,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 #error, .sheet-body .danger { color: var(--red) }
 #toast { position: fixed; left: 14px; bottom: 14px; background: var(--editor); color: var(--ink); border: 1px solid var(--border); padding: 12px 16px; max-width: min(430px, 80vw); overflow-wrap: anywhere; border-radius: 4px; box-shadow: 0 4px 16px #0008 }
 #toast.error { border-left: 3px solid var(--red) }
+#toast .text { margin-left: 12px; padding-block: 0 }
 @media (prefers-reduced-motion: no-preference) {
   button, a { transition: background .12s, color .12s }
   .busy svg { animation: spin 1.4s linear infinite }

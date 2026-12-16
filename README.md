@@ -16,6 +16,8 @@ On first open or focus each local day, Devis sends short `Knowledge` excerpts, o
 
 Click a task to edit or delete it. The **×** on the row removes it from today only. In **Ask Devis**, type or dictate with Win+H, for example, “Put the review first and take the last item off today.” Refine the draft, then choose **Apply to Today**. Questions don't change your plan. This sends your request, recent turns, schedule, open tasks, recent updates and short workspace excerpts to Copilot, with tools disabled.
 
+Use **Undo** after deleting a task or removing it from Today. For 30 days, **My plan → Recently removed** and “Restore my deleted plan” in **Ask Devis** let you restore individual items or a group removed together. Deleted tasks keep their original notes, priority, references, links and progress. Tasks only removed from Today keep any later edits. Automatic daily rotation doesn't fill the recovery list.
+
 Plans, previews and tasks link back to relevant PRs, design notes and Knowledge. Devis resolves links from the source step, linked activity and task notes, not from model-generated destinations. It recognizes GitHub and Azure DevOps PR URLs, `owner/repo#123`, and unambiguous repository aliases from local Git origins. Relative Markdown links open only existing files inside the project's Knowledge folder.
 
 **My plan → Update** focuses the chat on one task. Describe what changed, check the English entry, then choose **Save update**. This records your report on the task and in Project activity. For a linked project, it also updates `Last updated` and `## Progress` in `Knowledge\<project>\README.md`. A changed task or README requires a fresh draft. Unlinked updates stay in Devis. Reporting progress doesn't mark the task done or change the PR status.

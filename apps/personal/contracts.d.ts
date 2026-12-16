@@ -170,6 +170,7 @@ export interface Snapshot extends Desk {
     taskContext: Record<string, WorkContext>;
     trackedPulls: Record<string, string>;
     reviewing: boolean;
+    removed: { id: string; batch: string; at: number; title: string; project: string; deleted: boolean; planned: boolean }[];
 }
 
 export interface PlanPreview {
@@ -180,6 +181,7 @@ export interface PlanPreview {
 
 export interface DevisReply {
     answer: string;
+    recover?: boolean;
     plan?: PlanPreview;
     update?: { token: string; task: string; entry: string; document: string; day: string };
     handoff?: { token: string; request: string; workspace: string };
@@ -193,6 +195,7 @@ export type Command =
     | { kind: "followed-up"; id: string; date: string }
     | { kind: "move"; id: string; before: string }
     | { kind: "remove"; id: string }
+    | { kind: "recover"; id: string }
     | { kind: "project"; project: Omit<Project, "visited"> }
     | { kind: "visit"; id: string }
     | { kind: "card"; id: string; action: "dismiss" | "restore" | "later" | "quiet" | "watch"; date?: string }

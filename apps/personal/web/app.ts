@@ -1,6 +1,6 @@
 import type { Command, DevisReply, Settings, Snapshot, Task } from "../contracts.js";
 import { attentionCount, button, external, h, icon, inbox, overview, projectOf, projects, today, tool } from "./view.js";
-import { askEditor, cardDetails, history, library, planEditor, preferences, projectEditor, replyPreview, sheet, taskEditor } from "./dialogs.js";
+import { askEditor, cardDetails, history, library, planEditor, preferences, projectEditor, recoveryList, replyPreview, sheet, taskEditor } from "./dialogs.js";
 
 const page = document.querySelector<HTMLElement>("#page")!;
 const tools = document.querySelector<HTMLElement>("#tools")!;
@@ -29,7 +29,7 @@ for (const [name, glyph] of [["today", "calendar"], ["projects", "folder"], ["in
   document.querySelector(`nav a[href="#${name}"]`)!.insertAdjacentHTML("afterbegin", icon(glyph));
 }
 
-function feedback(message: string, error = false) {
+function feedback(message: string, error = false, undo?: string) {
   const inline = modal.open && modal.querySelector<HTMLElement>("#error");
   if (inline && error) {
     inline.hidden = false;
@@ -41,7 +41,8 @@ function feedback(message: string, error = false) {
   toast.hidden = !message;
   toast.classList.toggle("error", error);
   toast.textContent = message;
-  toastTimer = window.setTimeout(() => { toast.hidden = true; }, error ? 7000 : 2500);
+  if (undo) toast.insertAdjacentHTML("beforeend", button("recover", "Undo", undo, "text"));
+  toastTimer = window.setTimeout(() => { toast.hidden = true; }, undo ? 10000 : error ? 7000 : 2500);
 }
 
 function show(content: string) {
@@ -197,9 +198,19 @@ function accept(next: Snapshot) {
   render(arrived);
 }
 
-async function change(command: Command, close = true) {
+function changeFeedback(before: Snapshot, message?: string) {
+  const latest = data.removed[0];
+  if (latest && !before.removed.some(item => item.batch === latest.batch)) {
+    const count = data.removed.filter(item => item.batch === latest.batch).length;
+    feedback(latest.deleted ? "Task deleted" : count > 1 ? `${count} tasks removed from Today` : "Removed from Today", false, latest.batch);
+  } else if (message) feedback(message);
+}
+
+async function change(command: Command, close = true, message?: string) {
+  const before = data;
   accept(await post<Snapshot>("change", command));
   if (close) modal.close();
+  changeFeedback(before, message);
 }
 
 function visitPage() {
@@ -278,11 +289,22 @@ async function click(action: string, id: string) {
     case "retry-plan":
       accept(await post<Snapshot>("plan/retry", {}));
       return;
-    case "apply-plan":
+    case "apply-plan": {
+      const before = data;
       accept(await post<Snapshot>("plan/apply", { token: id }));
       resetDraft();
       location.hash = "today";
-      return feedback("Plan updated");
+      return changeFeedback(before, "Plan updated");
+    }
+    case "removed": return show(sheet("Recently removed", recoveryList(data)));
+    case "recover": {
+      const item = data.removed.find(r => r.id === id || r.batch === id);
+      if (!item) throw new Error("This item is no longer in Recently removed.");
+      await change({ kind: "recover", id });
+      if (proposal.querySelector("[data-action=recover]")) resetDraft();
+      if (item.planned) location.hash = "today";
+      return feedback(item.planned ? "Restored to Today" : "Restored to Projects");
+    }
     case "status":
       if (!task) break;
       if (chatRequest || proposal.childElementCount) throw new Error("Finish or discard the current draft first.");
@@ -380,7 +402,7 @@ async function click(action: string, id: string) {
       if (before) return change({ kind: "move", id, before });
       break;
     }
-    case "delete": return show(sheet("Delete task?", `<p>${h(task?.title ?? "")}</p><small>Linked messages and projects stay in Devis.</small>${button("remove", "Delete task", id, "outline danger")}${button("task", "Cancel", id, "text")}`));
+    case "delete": return show(sheet("Delete task?", `<p>${h(task?.title ?? "")}</p><small>You can restore this task from My plan → Recently removed for 30 days.</small>${button("remove", "Delete task", id, "outline danger")}${button("task", "Cancel", id, "text")}`));
     case "remove": return change({ kind: "remove", id });
     case "ask": return field.focus();
     case "plan-chat":
@@ -413,8 +435,7 @@ async function submit(form: HTMLFormElement) {
       await change({ kind: "task", card: get("card"), task: {
         id: get("id"), title: get("title"), project: get("project"), notes: get("notes"), priority, status, due: get("due"),
         waitingFor: get("waitingFor"), followUp: get("followUp"), planned: fields.has("planned"),
-      } });
-      feedback("Task saved");
+      } }, true, "Task saved");
       return;
     }
     case "project": {
@@ -424,8 +445,7 @@ async function submit(form: HTMLFormElement) {
       return;
     }
     case "plan":
-      await change({ kind: "plan", ids: fields.getAll("chosen").map(String) });
-      return feedback("Plan saved");
+      return change({ kind: "plan", ids: fields.getAll("chosen").map(String) }, true, "Plan saved");
     case "settings": {
       const next: Settings = {
         autoPlan: fields.has("autoPlan"), dailyReview: fields.has("dailyReview"),

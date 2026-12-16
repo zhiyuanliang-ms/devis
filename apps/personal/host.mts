@@ -4,7 +4,7 @@ import { agencyExePath, stopCopilotClient, summarize } from "../../src/core/inde
 import { BodyTooLargeError, readBody, sendJson } from "../../src/http.mjs";
 import { startServer } from "../../src/server.mjs";
 import type { DevisReply, Notice, Snapshot } from "./contracts.js";
-import { command, desktopLink, emptyProgress, Invalid, localDay, object, receive, settings, Store, text, type State } from "./workflow/desk.mjs";
+import { command, desktopLink, emptyProgress, Invalid, localDay, object, receive, removedItems, settings, Store, text, type State } from "./workflow/desk.mjs";
 import { readLibrary } from "./workflow/context.mjs";
 import { sendToDesktop } from "./workflow/desktop.mjs";
 import { Planner } from "./workflow/planner.mjs";
@@ -101,7 +101,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
     let saveProblem = "";
 
     function snapshot(): Snapshot {
-        const { cursors: _, dismissedSteps: _hidden, desktopLauncher: _launcher, ...data } = store.data;
+        const { cursors: _, dismissedSteps: _hidden, desktopLauncher: _launcher, removals: _bin, ...data } = store.data;
         const enabled = new Set<string>(feeds(store.data, Date.now()).map(feed => feed.name));
         if (data.settings.hooks) enabled.add("Copilot");
         const health = Object.fromEntries(Object.entries(data.health).filter(([key]) => enabled.has(key)));
@@ -116,6 +116,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
             ...data, health, revision: store.revision, syncing: busy, today: localDay(), agency: !!agencyExePath(), version: host.version,
             knowledge: library.knowledge, guides: library.guides, hasProjectContext: library.hasProjectContext,
             planning: planner.status, reviewing: tracker.running,
+            removed: removedItems(store.data),
             taskContext: Object.fromEntries(data.tasks.map(t => [t.id, taskContext(data, t, library.knowledge)])),
             trackedPulls: Object.fromEntries(projectPulls(data, library.knowledge)),
         };
@@ -236,7 +237,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
                         store.change(state => {
                             command(state, input, library.knowledge.map(c => c.folder));
                             if (input.kind === "task") rememberSources(state, library.knowledge);
-                            if (["task", "toggle", "link", "plan"].includes(String(input.kind))) recordProgress(state, library.knowledge);
+                            if (["task", "toggle", "link", "plan", "recover"].includes(String(input.kind))) recordProgress(state, library.knowledge);
                         });
                         if (store.data.planDate === localDay() && (planner.status.running || planner.status.problem)) planner.reset();
                         break;
@@ -289,6 +290,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
                             state.progress = emptyProgress();
                             delete state.desktopLauncher;
                             for (const task of state.tasks) delete task.origin;
+                            for (const item of state.removals) if (item.deleted) delete item.deleted.origin;
                         });
                         tracker.stop();
                         sending?.abort();

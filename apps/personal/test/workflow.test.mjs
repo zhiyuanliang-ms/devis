@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import electron from "electron";
 import { applyReading, personalRelease, startDesk } from "../../../out/personal/apps/personal/host.mjs";
-import { command, defaults, localDay, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
+import { command, defaults, localDay, receive, removedItems, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
 import { collectTurns, configureHooks } from "../../../out/personal/apps/personal/workflow/sessions.mjs";
 import { latestAnswer, replyForSummary, toTurn } from "../../../out/personal/apps/personal/workflow/session-hook.mjs";
 import { fromChats, fromMail, triage, workCards } from "../../../out/personal/apps/personal/workflow/sources.mjs";
@@ -406,6 +406,7 @@ test("launch can enable planning for an existing workspace and rotate only yeste
     const saved = await (await fetch(`${desk.url}api/desk`)).json();
     assert.equal(calls, 1);
     assert.equal(saved.settings.autoPlan, true);
+    assert.deepEqual(saved.removed, [], "daily rotation is not a deletion");
     assert.deepEqual(saved.tasks.filter(t => t.planned).map(t => t.title), ["Manual", "Stay", "Choose scope"]);
     assert.equal(saved.tasks.find(t => t.title === "Rotate").status, "active");
     assert.equal(saved.tasks.find(t => t.title === "Manual").autoPlanned, undefined);
@@ -456,6 +457,81 @@ test("removing a task from today is not deletion, and stale chat drafts cannot o
     assert.deepEqual(second.plan.removed, ["Changed"]);
     planner.apply(second.plan.token);
     assert.deepEqual(store.data.tasks.map(t => [t.title, t.planned, t.status]), [["Changed", false, "active"]]);
+});
+
+test("deleted work survives restart with its original identity, notes, provenance and links", async t => {
+    const root = scratch(t);
+    const store = new Store(root);
+    store.change(s => {
+        command(s, { kind: "project", project: { id: "", title: "Index", folder: "", goal: "" } }, []);
+        receive(s, [request]);
+        command(s, { kind: "task", task: { ...task, project: s.projects[0].id, planned: true, status: "waiting",
+            due: "2027-02-01", waitingFor: "Approval", followUp: "2027-01-23", notes: "Keep the notes" }, card: request.group }, []);
+        Object.assign(s.tasks[0], { knowledgeKey: "step", lastUpdate: { at: 5, text: "Reviewed" },
+            origin: { subject: "Index", links: [{ label: "Design", document: "note:index/design.md" }] } });
+    });
+    const old = store.data.tasks[0];
+    store.change(s => command(s, { kind: "remove", id: old.id }, []));
+    const reopened = new Store(root);
+    assert.deepEqual(reopened.data.dismissedSteps, ["step"]);
+    const [item] = removedItems(reopened.data);
+    assert.doesNotMatch(JSON.stringify(item), /Keep the notes|design.md/);
+    const planner = new Planner(reopened, () => [], async () => assert.fail("Recovery must not require Copilot"));
+    const reply = await planner.ask("帮我把误删的plan加回来", undefined, new AbortController().signal);
+    assert.ok(reply.recover);
+    assert.deepEqual(reopened.data.tasks, [], "chat waits for confirmation");
+    reopened.change(s => receive(s, [], Date.now() + 15 * 86_400_000));
+    assert.equal(reopened.data.cards.length, 1);
+    const recover = () => reopened.change(s => command(s, { kind: "recover", id: item.id }, []));
+    recover();
+    const restored = new Store(root).data;
+    assert.deepEqual(restored.tasks, [{ ...old, changed: restored.tasks[0].changed }]);
+    assert.deepEqual(restored.dismissedSteps, []);
+    assert.deepEqual(removedItems(restored), []);
+    assert.throws(recover, /expired or was already restored/);
+});
+
+test("undoing a cleared plan restores the group without losing newer edits or picks", async t => {
+    const store = new Store(scratch(t));
+    const add = (s, title) => command(s, { kind: "task", task: { ...task, title, planned: true } }, []);
+    store.change(s => { add(s, "One"); add(s, "Two"); });
+    const planner = new Planner(store, () => [], async () => JSON.stringify({ answer: "Clear", plan: [] }));
+    const draft = await planner.ask("Clear today", undefined, new AbortController().signal);
+    assert.deepEqual(store.data.removals, [], "a preview is not an applied change");
+    planner.apply(draft.plan.token);
+    const [one, two] = removedItems(store.data);
+    assert.equal(one.batch, two.batch);
+    store.change(s => {
+        command(s, { kind: "task", task: { ...s.tasks[1], title: "Revised" } }, []);
+        add(s, "New");
+    });
+    store.change(s => command(s, { kind: "recover", id: one.batch }, []));
+    assert.deepEqual(store.data.tasks.filter(t => t.planned).map(t => t.title), ["One", "Revised", "New"]);
+    store.change(s => command(s, { kind: "plan", ids: [] }, []));
+    const [first] = removedItems(store.data);
+    store.change(s => command(s, { kind: "recover", id: first.id }, []));
+    assert.deepEqual(store.data.tasks.filter(t => t.planned).map(t => t.title), ["One"]);
+    assert.throws(() => store.change(s => command(s, { kind: "recover", id: first.batch }, [], first.at + 30 * 86_400_000)), /expired/);
+    assert.equal(store.data.removals.length, 2);
+});
+
+test("restore distinguishes same-title tasks without stealing a reassigned activity", t => {
+    const store = new Store(scratch(t));
+    store.change(s => {
+        receive(s, [request]);
+        command(s, { kind: "task", task, card: request.id }, []);
+    });
+    const original = store.data.tasks[0];
+    store.change(s => command(s, { kind: "remove", id: original.id }, []));
+    const id = removedItems(store.data)[0].id;
+    store.change(s => command(s, { kind: "task", task, card: request.id }, []));
+    const recover = () => store.change(s => command(s, { kind: "recover", id }, []));
+    assert.throws(recover, /Unlink/);
+    const newer = store.data.tasks[0].id;
+    store.change(s => command(s, { kind: "link", id: newer, card: request.id, remove: true }, []));
+    recover();
+    assert.deepEqual(store.data.tasks.map(t => [t.id, t.status, t.planned, t.links]),
+        [[original.id, "backlog", false, [request.id]], [newer, "backlog", false, []]]);
 });
 
 test("one request across multiple sources, explicit planning, and no automatic completion", t => {
