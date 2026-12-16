@@ -7,6 +7,7 @@ export const emptyProgress = (): Progress => ({ pulls: {}, days: [], checked: 0,
 
 export interface State extends Desk {
     dismissedSteps?: string[];
+    desktopLauncher?: string;
     cursors: { teams: Record<string, string>; inbox: string | null; sent: string | null; mailIds: Record<string, number> };
 }
 
@@ -176,6 +177,15 @@ export function command(state: State, input: unknown, folders: readonly string[]
             } else throw new Invalid("Unknown task field.");
             return;
         }
+        case "followed-up": {
+            const task = find(state.tasks, b.id);
+            if (task.status !== "waiting" || !task.followUp || task.followUp !== b.date || task.followUp > localDay(now)) {
+                throw new Invalid("This follow-up has changed. Refresh your view.");
+            }
+            task.followUp = "";
+            task.changed = now;
+            return;
+        }
         case "link": {
             const task = find(state.tasks, b.id);
             if (b.remove === true) task.links = task.links.filter(id => id !== b.card);
@@ -228,9 +238,14 @@ export function command(state: State, input: unknown, folders: readonly string[]
             if (b.action === "quiet") card.quiet = !card.quiet;
             else if (b.action === "watch") card.watch = !card.watch;
             else if (b.action === "dismiss") card.dismissed = true;
-            else if (b.action === "restore") {
+            else if (b.action === "done") {
+                if (card.changed !== b.changed) throw new Invalid("A newer update arrived. Check it before marking Done.");
+                card.dismissed = true;
+                card.acknowledged = Object.fromEntries(card.parts.map(p => [p.id, p.version]));
+            } else if (b.action === "restore") {
                 card.dismissed = false;
                 card.later = "";
+                delete card.acknowledged;
             } else if (b.action === "later") {
                 const until = date(b.date);
                 if (until <= localDay(now)) throw new Invalid("Choose a future date.");

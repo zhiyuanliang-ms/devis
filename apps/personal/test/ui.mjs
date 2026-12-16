@@ -1,6 +1,6 @@
 // Hidden Electron smoke test. Both the planner and the Copilot home are disposable.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, nativeTheme } from "electron";
 import { startDesk } from "../../../out/personal/apps/personal/host.mjs";
@@ -40,6 +40,8 @@ store.change(state => {
     for (const item of [
         notice("review", "PR", "Retry failed uploads", "Review requested", "action", 8),
         notice("chat", "Teams", "API design review", "Confirm the migration window", "action", 23),
+        notice("meeting", "Meeting", "Review the plan", "Follow up on requirements", "action", 32),
+        notice("follow", "Meeting", "Send the slides", "Project review", "action", 45),
         notice("session:one", "Copilot", "Research indexing options", "Two approaches compared. One trade-off to review.", "update", 10, "ready"),
         notice("session:two", "Copilot", "Investigate slow requests", "Reading the request logs", "update", 14, "working"),
         notice("mail", "Mail", "Pickup reminder", "Low priority", "misc", 90),
@@ -58,10 +60,17 @@ async function testUI() {
     writeFileSync(design, "# Design");
     writeFileSync(join(project, "README.md"), "# Search refresh\nLast updated: 2026-01-01\n## Goal\n[Design](design.md)\n## Next steps\n- Review the index migration (demo/index#42)\n");
     const opened = [];
+    const delegated = [];
     const start = folder => startDesk({ data: folder, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => workspace,
+        delegate: async (path, text) => {
+            delegated.push([path, text]);
+            return { title: "Fix search", url: "ghapp://sessions/new-work" };
+        },
         openDocument: async file => opened.push(file), notify: () => assert.fail("Unexpected live notification") }, async prompt => {
         const input = JSON.parse(prompt);
         if (input.events) return "Review still pending.";
+        if (input.report) return JSON.stringify({ entry: "Index PR 42 merged into main. The next rollout is planned." });
+        if (input.request === "Fix search") return JSON.stringify({ handoff: true, answer: "Not executed", plan: null });
         if (!input.request) return JSON.stringify({ answer: "Plan", plan: [{ ref: input.workspace[0].candidates[0].ref }] });
         return JSON.stringify({
             answer: "Start with the preview date, then review the index migration.",
@@ -96,9 +105,12 @@ async function testUI() {
     assert.doesNotMatch(await run("document.body.innerText"), /Pickup reminder|Pipelines|Workers|Daily Recap/);
     await screenshot("today");
     await click("[data-action=ask]");
-    await until("document.querySelector('dialog[open] [name=question]')");
-    assert.equal(await run("getComputedStyle(document.querySelector('dialog textarea')).colorScheme"), "dark");
-    await click("[data-action=close]");
+    await until("document.activeElement === document.querySelector('#ask [name=question]')");
+    assert.equal(await run("getComputedStyle(document.querySelector('#ask textarea')).colorScheme"), "dark");
+    assert.equal(await run("document.querySelectorAll('.needs .row').length"), 3);
+    await click(".needs [data-id=chat][data-action=acknowledge]");
+    await until("!document.querySelector('.needs [data-id=chat]') && document.querySelector('.needs [data-id=follow]')");
+    await run("document.querySelector('#ask textarea').value='Keep this draft'");
     await click("[data-action=plan]");
     await until("document.querySelector('dialog[open] input[name=chosen]')");
     await screenshot("plan");
@@ -111,6 +123,8 @@ async function testUI() {
     assert.equal(await run("document.querySelectorAll('example').length"), 0);
     await click("a[href='#inbox']");
     await until("document.querySelector('a[href=\"#inbox/misc\"]')");
+    assert.equal(await run("document.querySelector('#ask textarea').value"), "Keep this draft");
+    assert.equal(await run("!!document.querySelector('#page [data-id=chat]')"), false);
     await click("[data-id=review]");
     await until("document.querySelector('[data-action=take]')");
     await screenshot("inbox");
@@ -119,7 +133,8 @@ async function testUI() {
     await run("document.querySelector('dialog form').requestSubmit()");
     await until("!document.querySelector('dialog[open]') && !document.querySelector('#page').innerText.includes('Retry failed uploads')");
     await click("a[href='#inbox/misc']");
-    await until("document.querySelector('#page').innerText.includes('Pickup reminder')");
+    await until("document.querySelector('a.selected[href=\"#inbox/misc\"]')");
+    assert.doesNotMatch(await run("document.querySelector('#page').innerText"), /Pickup reminder/);
     await click("a[href='#projects']");
     await until("document.querySelector('.project-nav')");
     await click("a[href='#projects/all/backlog']");
@@ -132,10 +147,11 @@ async function testUI() {
     browser.setContentSize(740, 520);
     await until("innerWidth <= 750");
     await screenshot("narrow");
-    assert.equal(await run(`['html', '#page', '.tabbar'].every(selector => {
+    assert.equal(await run(`['html', '#page', '.tabbar', '#assistant'].every(selector => {
         const el = document.querySelector(selector);
         return el.scrollWidth <= el.clientWidth;
     })`), true, "the planner and tab bar fit at the minimum window size");
+    assert.equal(await run(`document.querySelector('#ask textarea').getBoundingClientRect().bottom < innerHeight`), true);
     assert.equal(await run(`(() => {
         const area = navigator.windowControlsOverlay?.getTitlebarAreaRect();
         const ask = document.querySelector('.ask').getBoundingClientRect();
@@ -186,6 +202,22 @@ async function testUI() {
     assert.match(await run("document.querySelector('.task strong').textContent"), /Agree on the preview date/);
     await click(".task [data-action=planned]");
     await until("document.querySelectorAll('.task').length === 1");
+    await click(".task [data-action=status]");
+    await until("document.querySelector('#target').innerText.includes('index migration')");
+    await run(`question.value = "Merged into main, shipping next rollout"; question.form.requestSubmit()`);
+    await until("document.querySelector('[data-action=save-status]')");
+    const readNote = () => readFileSync(join(project, "README.md"), "utf8");
+    assert.doesNotMatch(readNote(), /merged into main/);
+    await screenshot("status");
+    await click("[data-action=save-status]");
+    await until("document.querySelector('.task .latest') && !document.querySelector('[data-action=save-status]')");
+    assert.match(readNote(), /## Progress\n- \d{4}-\d\d-\d\d: Index PR 42 merged into main/);
+    await run(`question.value = "Fix search"; question.form.requestSubmit()`);
+    await until("document.querySelector('[data-action=delegate]')");
+    assert.deepEqual(delegated, []);
+    await click("[data-action=delegate]");
+    await until("document.querySelector('#conversation a[href=\"ghapp://sessions/new-work\"]')");
+    assert.deepEqual(delegated, [[workspace, "Fix search"]]);
     await click(".task [data-action=task]");
     await click("[data-action=delete]");
     await click("[data-action=remove]");

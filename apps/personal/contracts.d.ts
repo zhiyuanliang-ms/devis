@@ -28,6 +28,7 @@ export interface ProgressEvent {
     text: string;
     url?: string;
     card?: string;
+    task?: string;
 }
 
 export interface DayReview {
@@ -61,6 +62,7 @@ export interface Task {
     knowledgeKey?: string;
     origin?: WorkContext;
     autoPlanned?: boolean;
+    lastUpdate?: { at: number; text: string };
 }
 
 export interface Project {
@@ -110,6 +112,7 @@ export interface Card {
     quiet: boolean;
     watch: boolean;
     sessionLink?: string;
+    acknowledged?: Record<string, string>;
 }
 
 export interface Appointment {
@@ -179,17 +182,21 @@ export interface PlanPreview {
 export interface DevisReply {
     answer: string;
     plan?: PlanPreview;
+    update?: { token: string; task: string; entry: string; document: string; day: string };
+    handoff?: { token: string; request: string; workspace: string };
 }
 
 export type Command =
-    | { kind: "task"; task: Omit<Task, "changed" | "links" | "knowledgeKey" | "origin" | "autoPlanned">; card?: string }
+    | { kind: "task"; task: Omit<Task, "changed" | "links" | "knowledgeKey" | "origin" | "autoPlanned" | "lastUpdate">; card?: string }
     | { kind: "link"; id: string; card: string; remove?: boolean }
     | { kind: "session-link"; id: string; link: string }
     | { kind: "toggle"; id: string; field: "done" | "planned" }
+    | { kind: "followed-up"; id: string; date: string }
     | { kind: "move"; id: string; before: string }
     | { kind: "remove"; id: string }
     | { kind: "project"; project: Omit<Project, "visited"> }
     | { kind: "visit"; id: string }
     | { kind: "card"; id: string; action: "dismiss" | "restore" | "later" | "quiet" | "watch"; date?: string }
+    | { kind: "card"; id: string; action: "done"; changed: number }
     | { kind: "plan"; ids: string[] }
     | { kind: "focus" };

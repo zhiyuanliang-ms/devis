@@ -11,7 +11,10 @@ import { applyReading, personalRelease, startDesk } from "../../../out/personal/
 import { command, defaults, localDay, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
 import { collectTurns, configureHooks } from "../../../out/personal/apps/personal/workflow/sessions.mjs";
 import { latestAnswer, replyForSummary, toTurn } from "../../../out/personal/apps/personal/workflow/session-hook.mjs";
-import { fromChats, fromMail, triage } from "../../../out/personal/apps/personal/workflow/sources.mjs";
+import { fromChats, fromMail, triage, workCards } from "../../../out/personal/apps/personal/workflow/sources.mjs";
+import { sendToDesktop } from "../../../out/personal/apps/personal/workflow/desktop.mjs";
+import { TaskUpdates } from "../../../out/personal/apps/personal/workflow/updates.mjs";
+import { attention } from "../../../out/personal/apps/personal/web/view.js";
 import { contextFrom, readLibrary } from "../../../out/personal/apps/personal/workflow/context.mjs";
 import { Planner } from "../../../out/personal/apps/personal/workflow/planner.mjs";
 import { ProgressTracker, projectPulls, recordProgress } from "../../../out/personal/apps/personal/workflow/progress.mjs";
@@ -41,6 +44,123 @@ Improve indexing
 ## Decisions
 - Private decision, not an action
 `, Date.now())];
+
+test("reported progress updates one linked README only after confirmation and rejects conflicting edits", async t => {
+    const root = scratch(t);
+    const dir = join(root, "Knowledge", "search");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "README.md");
+    const before = "\uFEFF# Index\r\n\r\nLast updated: 2025-01-02\r\n\r\n## Progress\r\n- PR 5432 opened\r\n\r\n## Next steps\r\n- Deploy\r\n";
+    writeFileSync(file, before);
+    const store = new Store(root);
+    store.change(s => {
+        s.workspace = root;
+        command(s, { kind: "project", project: { id: "", folder: "search", title: "Index", goal: "" } }, ["search"]);
+        command(s, { kind: "task", task: { ...task, project: s.projects[0].id, planned: true } }, []);
+    });
+    const line = "PR 5432 merged into main. Deployment is planned for the next infra rollout.";
+    const writer = new TaskUpdates(store, async () => JSON.stringify({ entry: line, path: "other.md" }));
+    const draft = () => writer.draft(store.data.tasks[0].id, "Merged; not deployed", new AbortController().signal);
+    const { update } = await draft();
+    assert.equal(readFileSync(file, "utf8"), before);
+    assert.throws(() => writer.apply(update.token, "status\n## Change"), /one plain line/);
+    const concurrent = before.replace("PR 5432 opened", "PR 5432 approved");
+    writeFileSync(file, concurrent);
+    assert.throws(() => writer.apply(update.token, line), /changed/);
+    assert.equal(store.data.tasks[0].lastUpdate, undefined);
+    const second = await draft();
+    writer.apply(second.update.token, line);
+    assert.throws(() => writer.apply(second.update.token, line), /changed/);
+    assert.equal(readFileSync(file, "utf8"), concurrent.replace("2025-01-02", localDay())
+        .replace("- PR 5432 approved", `- PR 5432 approved\r\n- ${localDay()}: ${line}`));
+    const saved = new Store(root).data;
+    assert.equal(saved.tasks[0].status, "active");
+    assert.equal(saved.tasks[0].planned, true);
+    assert.equal(saved.tasks[0].lastUpdate.text, line);
+    assert.equal(saved.progress.days[0].events[0].project, "search");
+    assert.ok(saved.progress.days[0].events[0].text.includes(line));
+    assert.equal(existsSync(join(root, "other.md")), false);
+});
+
+test("Desktop gets the original assignment once and only after a fresh folder session is verified", async t => {
+    const root = scratch(t);
+    const request = "Fix search & verify the test; don't publish";
+    const calls = [];
+    let name;
+    let wrong = false;
+    const run = async args => {
+        calls.push(args);
+        if (args[0] === "project") return JSON.stringify([{ id: "folder-id", container_kind: "folder", main_repo_path: root }]);
+        if (args[1] === "list") return JSON.stringify(name ? [
+            { id: "broker", type: "chat" },
+            { id: "child", name, type: "session", project_id: "folder-id", path: wrong ? join(root, "other") : root,
+                creator_session_id: "broker", app_url: "ghapp://sessions/child" },
+        ] : []);
+        if (args[0] === "chat") name = JSON.parse(args.at(-1).match(/\{.+\}/)[0]).name;
+        return "";
+    };
+    const signal = new AbortController().signal;
+    const target = await sendToDesktop(root, request, undefined, signal, run);
+    assert.equal(target.launcher, "broker");
+    assert.equal(target.url, "ghapp://sessions/child");
+    assert.ok(!calls.find(args => args[0] === "chat").at(-1).includes(request));
+    assert.deepEqual(calls.filter(args => args[1] === "send"), [["session", "send", "--mode", "interactive", "--", "child", request]]);
+    calls.length = 0;
+    name = undefined;
+    wrong = true;
+    await assert.rejects(sendToDesktop(root, request, undefined, signal, run), /No assignment was sent/);
+    assert.ok(!calls.some(args => args.includes(request)));
+});
+
+test("mail and Teams keep work only and do not elevate casual questions, copied requests or shared links", async () => {
+    const config = { ...defaults().settings, summaries: true };
+    const at = new Date().toISOString();
+    const mail = (subject, text, to = "you") => ({ threadId: subject, messageId: subject, subject, fromName: "Alex", to, text, at, mine: false });
+    const model = async data => {
+        const rows = JSON.parse(data);
+        assert.doesNotMatch(data, /lunch|pickup code/i);
+        return JSON.stringify({ conversations: rows.map(row => row.chat === "Weekend"
+            ? { key: row.key, importance: "low", summary: "SKIP", needsYou: "" }
+            : { key: row.key, importance: "high", summary: "Confirm schedule", needsYou: "Approve release" }) });
+    };
+    const scan = { cursors: { inbox: at }, errors: [], lines: [
+        mail("Lunch?", "Can you grab lunch?"), mail("Pickup code 123456", "Please collect"),
+        mail("Weekend", "Bring the board games?"), mail("Release", "Can you approve the release?"),
+        mail("Deployment", "Please approve", "cc"),
+    ] };
+    const result = await fromMail(scan, config, undefined, model);
+    assert.deepEqual(result.notices.map(n => [n.title, n.level]), [["Release", "action"], ["Deployment", "update"]]);
+    assert.equal(result.mail.inbox, at);
+    assert.doesNotMatch(JSON.stringify(result), /weekend|games|lunch|123456/i);
+    const offline = await fromMail(scan, config, undefined, async () => { throw new Error("Model unavailable"); });
+    assert.doesNotMatch(JSON.stringify(offline.notices), /weekend|games|lunch|123456/i);
+    assert.ok(offline.problem);
+    const ask = { ref: { org: "demo", repo: "api", project: "data", prId: 55 }, chatId: "one",
+        messageId: "pr", at, fromName: "Alex", audience: "direct", snippet: "FYI only" };
+    const chat = await fromChats({ asks: [ask], lines: [{ chatId: "one", messageId: "two", at, mine: false, text: "Lunch?" }],
+        cursors: new Map(), errors: [] }, config, undefined, model);
+    assert.deepEqual(chat.notices.map(n => n.level), ["update"]);
+    const s = defaults();
+    receive(s, [{ ...request, source: "Mail", title: "Grab lunch?", level: "misc" }]);
+    assert.deepEqual(workCards(s), []);
+    command(s, { kind: "task", task, card: request.group }, []);
+    assert.equal(workCards(s).length, 1);
+});
+
+test("Done acknowledges only current evidence and follow-ups, not the underlying work", () => {
+    const s = { ...defaults(), today: localDay() };
+    receive(s, [request]);
+    command(s, { kind: "card", action: "done", id: request.group, changed: s.cards[0].changed }, []);
+    assert.equal(attention(s).length, 0);
+    receive(s, [{ ...request, id: "chat", source: "Teams", at: request.at + 1, level: "update" }]);
+    assert.equal(attention(s).length, 0, "an FYI doesn't resurface a handled ask");
+    receive(s, [{ ...request, version: "new-review", at: request.at + 2 }]);
+    assert.equal(attention(s).length, 1);
+    command(s, { kind: "task", task: { ...task, status: "waiting", waitingFor: "Team", followUp: s.today } }, []);
+    command(s, { kind: "followed-up", id: s.tasks[0].id, date: s.today }, []);
+    assert.equal(s.tasks[0].status, "waiting");
+    assert.equal(s.tasks[0].followUp, "");
+});
 
 test("plans and edited tasks retain trusted references, not guesses from the model or an obsolete step", async t => {
     const root = scratch(t);

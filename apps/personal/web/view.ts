@@ -49,7 +49,7 @@ const glyphs = { PR: "pr", Copilot: "session", Teams: "chat", Mail: "mail", Meet
 export function level(c: Card): Level {
   if (c.quiet) return "misc";
   const settled = c.parts.find(p => p.resolved);
-  const active = settled ? c.parts.filter(p => p.at > settled.at) : c.parts;
+  const active = c.parts.filter(p => (!settled || p.at > settled.at) && c.acknowledged?.[p.id] !== p.version);
   if (!active.length) return "update";
   return active.reduce<Level>((best, p) => scores[p.level] < scores[best] ? p.level : best, c.watch ? "action" : "misc");
 }
@@ -57,6 +57,7 @@ export function level(c: Card): Level {
 export const visible = (card: Card, today: string) => !card.dismissed && card.later <= today;
 export const attention = (s: Snapshot) => s.cards.filter(c => visible(c, s.today) && scores[level(c)] <= 1)
   .sort((a, b) => scores[level(a)] - scores[level(b)] || b.changed - a.changed);
+export const attentionCount = (s: Snapshot) => attention(s).length + s.tasks.filter(t => pending(t, s.today)).length;
 export const empty = (message: string) => `<p class="empty">${h(message)}</p>`;
 export const projectOf = (s: Snapshot, id: string) => s.projects.find(p => p.id === id);
 const nextDue = (t: Task) => t.status === "waiting" ? t.followUp || t.due : t.due;
@@ -99,11 +100,13 @@ function taskRow(s: Snapshot, t: Task, previous?: Task): string {
       <button class="body" data-action="task" data-id="${h(t.id)}">
         <strong>${t.priority === "high" && !checked ? '<span class="priority" title="High priority"></span>' : ""}${h(t.title)}</strong>
         ${meta ? `<small class="subject" title="${h(meta)}">${h(meta)}</small>` : ""}
+        ${t.lastUpdate ? `<small class="subject latest" title="${h(t.lastUpdate.text)}">Update · ${h(t.lastUpdate.text)}</small>` : ""}
       </button>
       ${references(s, context.links, context.caveat)}
     </div>
     ${t.autoPlanned ? `<span class="auto-pick" title="Planned by Devis. Edit to keep it in future plans." aria-label="Planned by Devis">${icon("ask")}</span>` : ""}
     ${due && !checked ? `<span class="due ${due < s.today ? "late" : ""}">${due === s.today ? "Due today" : prettyDate(due)}</span>` : ""}
+    ${checked ? "" : button("status", "Update", t.id, "mini update-task", "chat")}
     ${previous && previous.priority === t.priority ? tool("up", "Move up", "up", t.id, "on-hover") : ""}
     ${checked ? "" : t.planned ? tool("planned", "Take out of today's plan", "close", t.id, "on-hover") : button("planned", "Today", t.id, "soft mini", "plus")}
   </div>`;
@@ -138,8 +141,18 @@ export function cardRow(s: Snapshot, card: Card, newTurns?: Set<string>): string
     </button>
     <span class="stamp ${status || priority}">${h(label)}</span>
     ${status ? sessionAction(s, card, true) : ""}
-    ${tool("card", "Review update", "next", card.id)}
+    ${visible(card, s.today) && scores[priority] <= 1 ? button("acknowledge", "Done", card.id, "mini acknowledge", "check") : tool("card", "Review update", "next", card.id)}
   </div>`;
+}
+
+function needs(s: Snapshot, arrived: Set<string>, limit?: number) {
+  const requests = attention(s);
+  const due = s.tasks.filter(t => pending(t, s.today)).sort((a, b) => a.followUp.localeCompare(b.followUp));
+  const ordered = [...requests.filter(c => level(c) === "urgent"), ...due, ...requests.filter(c => level(c) !== "urgent")];
+  return ordered.slice(0, limit).map(item => "parts" in item ? cardRow(s, item, arrived) :
+    `<div class="row"><button class="body" data-action="task" data-id="${h(item.id)}"><strong>Follow up · ${h(item.title)}</strong>
+    <small>${h(item.waitingFor)}</small></button><span class="due late">${prettyDate(item.followUp)}</span>
+    ${button("followed-up", "Done", item.id, "mini acknowledge", "check")}</div>`).join("");
 }
 
 function agenda(s: Snapshot): string {
@@ -171,19 +184,18 @@ function checkIn(s: Snapshot) {
   </section>`;
 }
 
+const connected = (s: Snapshot) => s.settings.calendar || s.settings.teams || s.settings.mail || s.settings.orgs.length || s.settings.s360 || s.settings.hooks;
+
 export function today(s: Snapshot, arrived: Set<string>): string {
   const mine = s.tasks.filter(t => t.planned && t.status !== "done");
-  const requests = attention(s);
-  const waiting = s.tasks.filter(t => t.status === "waiting").sort((a, b) => (a.followUp || "9999").localeCompare(b.followUp || "9999"));
-  const due = waiting.filter(t => pending(t, s.today));
+  const total = attentionCount(s);
   const midnight = new Date(`${s.today}T00:00:00`).getTime();
   const background = s.cards.filter(c => c.parts[0].session && visible(c, s.today) && level(c) === "update"
     && (c.parts[0].session !== "recent" || c.parts[0].at >= midnight))
     .sort((a, b) => Number(!!b.parts[0].client) - Number(!!a.parts[0].client) || b.changed - a.changed);
   const planned = s.planDate === s.today;
   const day = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
-  const linked = s.settings.calendar || s.settings.teams || s.settings.mail || s.settings.orgs.length || s.settings.s360 || s.settings.hooks;
-  return `<div class="columns"><div class="content">
+  return `<div class="content">
     <div class="headline"><div><h1>Today</h1><p class="date">${h(day)}</p></div>
       <div class="actions">${button("plan", planned ? "Edit plan" : "Plan today", "", "outline", "calendar")}${button("new", "New task", "today", "primary", "plus")}</div>
     </div>
@@ -194,26 +206,23 @@ export function today(s: Snapshot, arrived: Set<string>): string {
         <form id="quick" class="quick">${icon("plus")}<input aria-label="Add to my plan" name="title" placeholder="Add to my plan" required maxlength="300" autocomplete="off"><kbd>Enter</kbd></form>
       </div>
     </section>
-    <section>${header("Needs you", requests.length + due.length, requests.length > 5 ? '<a href="#inbox">See all</a>' : "")}
-      ${due.map(t => `<div class="row"><button class="body" data-action="task" data-id="${h(t.id)}"><strong>Follow up · ${h(t.title)}</strong><small>${h(t.waitingFor)}</small></button><span class="due late">${prettyDate(t.followUp)}</span></div>`).join("")}
-      ${requests.slice(0, 5).map(c => cardRow(s, c, arrived)).join("")}
-      ${!requests.length && !due.length ? empty(linked ? "No outstanding requests here." : "Connect your sources to see requests here.") : ""}
+    <section class="needs">${header("Needs you", total, total > 3 ? '<a href="#inbox/action">See all</a>' : "")}
+      ${needs(s, arrived, 3) || empty(connected(s) ? "No outstanding requests here." : "Connect your sources to see requests here.")}
     </section>
     ${background.length ? `<section>${header("Copilot activity", background.length, '<a href="#inbox/sessions">View all</a>')}
       ${background.slice(0, 5).map(c => cardRow(s, c, arrived)).join("")}</section>` : ""}
-  </div>
-  <aside>
-    <section>${header("Schedule", null)}${agenda(s)}</section>
+  </div>`;
+}
+
+export function overview(s: Snapshot): string {
+  const waiting = s.tasks.filter(t => t.status === "waiting").sort((a, b) => (a.followUp || "9999").localeCompare(b.followUp || "9999"));
+  return `<section>${header("Schedule", null, button("library", "Workspace notes", "", "text", "page"))}${agenda(s)}</section>
     ${checkIn(s)}
-    <section>${header("Waiting for", waiting.length)}
+    ${waiting.length ? `<section>${header("Waiting for", waiting.length)}
       ${waiting.map(t => `<button class="body waiting" data-action="task" data-id="${h(t.id)}">
-        <strong>${h(t.waitingFor)}</strong><small>${h(t.title)}${t.followUp ? ` · ${prettyDate(t.followUp)}` : ""}</small></button>`).join("") || empty("No follow-ups pending.")}
-    </section>
-    <section>${header("Workspace", null)}
-      ${button("library", "Workspace notes", "", "text", "page")}
-      ${!linked ? button("settings", "Connect sources", "", "text", "settings") : ""}
-    </section>
-  </aside></div>`;
+        <strong>${h(t.waitingFor)}</strong><small>${h(t.title)}${t.followUp ? ` · ${prettyDate(t.followUp)}` : ""}</small></button>`).join("")}
+    </section>` : ""}
+    ${!connected(s) ? button("settings", "Connect sources", "", "text", "settings") : ""}`;
 }
 
 export function inbox(s: Snapshot, tab: string, arrived: Set<string>): string {
@@ -231,7 +240,7 @@ export function inbox(s: Snapshot, tab: string, arrived: Set<string>): string {
   }).sort((a, b) => scores[level(a)] - scores[level(b)] || b.changed - a.changed);
   return `<div class="content"><div class="headline"><h1>Inbox</h1>${button("settings", "Sources", "", "outline", "settings")}</div>
     <div class="tabs">${groups.map(([key, label]) => `<a class="${tab === key ? "selected" : ""}" href="#inbox/${key}">${label}</a>`).join("")}</div>
-    <div class="surface inbox">${cards.map(c => cardRow(s, c, arrived)).join("") || empty(tab === "sessions" && !s.settings.hooks ?
+    <div class="surface inbox">${(tab === "action" ? needs(s, arrived) : cards.map(c => cardRow(s, c, arrived)).join("")) || empty(tab === "sessions" && !s.settings.hooks ?
       "Enable local Copilot hooks in Sources to follow sessions." : "Nothing here right now.")}</div></div>`;
 }
 
@@ -276,12 +285,14 @@ export function projects(s: Snapshot, selected: string, filter: string, lastVisi
         </section>` : ""}
         <div class="tabs">${filters.map(([id, label, tasks]) => `<a class="${id === choice[0] ? "selected" : ""}" href="#projects/${selected}/${id}">${label} <span>${tasks.length}</span></a>`).join("")}</div>
         <section class="surface">${taskList(s, choice[2], choice[0] === "backlog" ? "Add a task to revisit later." : "No tasks in this view.")}</section>
-        ${current && s.settings.dailyReview ? `<section>${header("Project activity", null, button("history", "Last 7 days", current.id, "text", "clock"))}
-          ${pulls.map(url => {
+        ${current && (s.settings.dailyReview || list.some(t => t.lastUpdate)) ? `<section>${header("Project activity", null, button("history", "Last 7 days", current.id, "text", "clock"))}
+          ${list.filter(t => t.lastUpdate).sort((a, b) => b.lastUpdate!.at - a.lastUpdate!.at).slice(0, 3)
+            .map(t => `<p class="project-update"><time>${ago(t.lastUpdate!.at)}</time> ${h(t.lastUpdate!.text)}</p>`).join("")}
+          ${s.settings.dailyReview ? pulls.map(url => {
             const pr = s.progress.pulls[url];
             return `<div class="pr-check">${external(url, `PR ${url.split("/").at(-1)}${pr ? ` · ${pr.title}` : ""}`)}
               ${pullStatus(s, url)}${pr ? `<time>Checked ${ago(pr.checked)}</time>` : ""}</div>`;
-          }).join("") || empty("No PRs linked to current work.")}</section>` : ""}
+          }).join("") || empty("No PRs linked to current work.") : ""}</section>` : ""}
         ${context ? `<section>${header("Resume context", null)}
           <small>Knowledge · ${context.asOf ? `As of ${h(context.asOf)}` : `Edited ${ago(context.updated)}`} · Not live status</small>
           ${topics.map(([label, points]) => points?.length ? `<details ${label === "Next steps" ? "open" : ""}><summary>${label}</summary>

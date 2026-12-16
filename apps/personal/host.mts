@@ -3,16 +3,18 @@ import { isAbsolute, join, relative } from "node:path";
 import { agencyExePath, stopCopilotClient, summarize } from "../../src/core/index.mjs";
 import { BodyTooLargeError, readBody, sendJson } from "../../src/http.mjs";
 import { startServer } from "../../src/server.mjs";
-import type { Notice, Snapshot } from "./contracts.js";
+import type { DevisReply, Notice, Snapshot } from "./contracts.js";
 import { command, desktopLink, emptyProgress, Invalid, localDay, object, receive, settings, Store, text, type State } from "./workflow/desk.mjs";
 import { readLibrary } from "./workflow/context.mjs";
+import { sendToDesktop } from "./workflow/desktop.mjs";
 import { Planner } from "./workflow/planner.mjs";
 import { checkPull, ProgressTracker, projectPulls, recordProgress } from "./workflow/progress.mjs";
 import { rememberSources, taskContext } from "./workflow/references.mjs";
 import { collectTurns, configureHooks, hookConfig } from "./workflow/sessions.mjs";
 import { refreshSessionNames, sessionCatalog } from "./workflow/session-catalog.mjs";
 import { replyForSummary } from "./workflow/session-hook.mjs";
-import { feeds, type Reading } from "./workflow/sources.mjs";
+import { feeds, type Reading, workCards } from "./workflow/sources.mjs";
+import { handoff } from "./workflow/updates.mjs";
 
 export interface Host {
     data: string;
@@ -24,6 +26,7 @@ export interface Host {
     chooseWorkspace(): Promise<string | null>;
     openDocument(path: string): Promise<void>;
     openSession(href: string): Promise<void>;
+    delegate?: typeof sendToDesktop;
     notify(notice: Notice, sound: boolean): void;
 }
 
@@ -65,6 +68,10 @@ export function applyReading(state: State, name: string, result: Reading, now: n
 
 export async function startDesk(host: Host, planningModel = summarize, lookupPull = checkPull) {
     const store = new Store(host.data);
+    const kept = workCards(store.data);
+    if (kept.length !== store.data.cards.length || kept.some((c, i) => c !== store.data.cards[i])) {
+        store.change(s => { s.cards = kept; });
+    }
     const root = host.planWorkspace;
     if (root) {
         if (!isAbsolute(root) || !existsSync(join(root, "Knowledge"))) throw new Invalid("Choose a workspace containing Knowledge.");
@@ -84,6 +91,8 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
     const planner = new Planner(store, () => library.knowledge, planningModel);
     const tracker = new ProgressTracker(store, () => library.knowledge, lookupPull, planningModel);
     let planAfterCheck = false;
+    let pendingWork: DevisReply["handoff"];
+    let sending: AbortController | undefined;
     let busy = false;
     let closed = false;
     let reads = new AbortController();
@@ -92,7 +101,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
     let saveProblem = "";
 
     function snapshot(): Snapshot {
-        const { cursors: _, dismissedSteps: _hidden, ...data } = store.data;
+        const { cursors: _, dismissedSteps: _hidden, desktopLauncher: _launcher, ...data } = store.data;
         const enabled = new Set<string>(feeds(store.data, Date.now()).map(feed => feed.name));
         if (data.settings.hooks) enabled.add("Copilot");
         const health = Object.fromEntries(Object.entries(data.health).filter(([key]) => enabled.has(key)));
@@ -278,9 +287,12 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
                             state.settings.autoPlan = false;
                             state.settings.dailyReview = false;
                             state.progress = emptyProgress();
+                            delete state.desktopLauncher;
                             for (const task of state.tasks) delete task.origin;
                         });
                         tracker.stop();
+                        sending?.abort();
+                        pendingWork = undefined;
                         planner.reset();
                         checkContext();
                         break;
@@ -307,9 +319,43 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
                         await host.openSession(target.href);
                         break;
                     }
-                    case "/api/ask":
+                    case "/api/ask": {
                         checkContext();
-                        return sendJson(res, 200, await planner.ask(text(input.question, "a question", 1200, true), input.token, reply.signal, input.history));
+                        const question = text(input.question, "a question", 1200, true);
+                        const result = input.delegate === true ? handoff(question, store.data.workspace)
+                            : input.task ? await planner.updates.draft(text(input.task, "a task ID", 128, true), question, reply.signal)
+                            : await planner.ask(question, input.token, reply.signal, input.history);
+                        if (result.handoff) pendingWork = result.handoff;
+                        return sendJson(res, 200, result);
+                    }
+                    case "/api/status/apply":
+                        planner.updates.apply(input.token, input.entry);
+                        checkContext();
+                        break;
+                    case "/api/delegate": {
+                        const work = pendingWork;
+                        if (sending || !work || work.token !== input.token || work.workspace !== store.data.workspace) {
+                            throw new Invalid("This handoff is unavailable. Check Desktop before sending again.");
+                        }
+                        pendingWork = undefined;
+                        sending = new AbortController();
+                        try {
+                            const { url: link, title, launcher } = await (host.delegate ?? sendToDesktop)(work.workspace, work.request,
+                                store.data.desktopLauncher, AbortSignal.any([sending.signal, reply.signal]));
+                            if (launcher && store.data.desktopLauncher !== launcher && work.workspace === store.data.workspace) {
+                                try {
+                                    store.change(s => { s.desktopLauncher = launcher; });
+                                } catch (error) {
+                                    saveProblem = `Assignment sent, but the launcher could not be saved: ${message(error)}`;
+                                    store.revision++;
+                                }
+                            }
+                            readSessions(true);
+                            return sendJson(res, 200, { url: link, title });
+                        } finally {
+                            sending = undefined;
+                        }
+                    }
                     case "/api/plan/apply":
                         checkContext();
                         planner.apply(input.token);
@@ -363,6 +409,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
             closed = true;
             planner.reset();
             tracker.stop();
+            sending?.abort();
             reads.abort();
             clearInterval(turns);
             clearInterval(scans);

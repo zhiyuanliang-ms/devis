@@ -4,6 +4,7 @@ import { createWriteStream, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { startDesk } from "./host.mjs";
+import { desktopLink } from "./workflow/desk.mjs";
 
 const name = "Devis Personal";
 const icon = join(import.meta.dirname, "icon.ico");
@@ -78,7 +79,7 @@ async function open() {
     window.on("focus", () => desk?.activate());
     window.webContents.setWindowOpenHandler(({ url }) => {
         const target = new URL(url);
-        if (target.protocol === "https:" && !target.username && !target.password) {
+        if ((target.protocol === "https:" && !target.username && !target.password) || desktopLink.test(url)) {
             void shell.openExternal(url).catch(error => dialog.showErrorBox(name, error.message));
         }
         return { action: "deny" };

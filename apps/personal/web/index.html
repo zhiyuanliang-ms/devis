@@ -29,7 +29,13 @@
       <div id="tools" class="actions"></div>
     </div>
   </header>
-  <main id="page" tabindex="-1"><p class="empty">Opening your planner…</p></main>
+  <div class="workbench">
+    <main id="page" tabindex="-1"><p class="empty">Opening your planner…</p></main>
+    <div id="rail">
+      <aside id="overview" aria-label="Today's overview"></aside>
+      <div id="assistant" role="complementary" aria-label="Ask Devis"></div>
+    </div>
+  </div>
   <div id="toast" role="status" hidden></div>
   <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
   <script type="module" src="app.js"></script>

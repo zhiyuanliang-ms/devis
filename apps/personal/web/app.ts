@@ -1,18 +1,28 @@
 import type { Command, DevisReply, Settings, Snapshot, Task } from "../contracts.js";
-import { attention, button, external, h, icon, inbox, projectOf, projects, today, tool } from "./view.js";
-import { askEditor, cardDetails, history, library, planEditor, planPreview, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
+import { attentionCount, button, external, h, icon, inbox, overview, projectOf, projects, today, tool } from "./view.js";
+import { askEditor, cardDetails, history, library, planEditor, preferences, projectEditor, replyPreview, sheet, taskEditor } from "./dialogs.js";
 
 const page = document.querySelector<HTMLElement>("#page")!;
 const tools = document.querySelector<HTMLElement>("#tools")!;
 const modal = document.querySelector<HTMLDialogElement>("#sheet")!;
 const toast = document.querySelector<HTMLElement>("#toast")!;
 const badge = document.querySelector<HTMLElement>("#badge")!;
+const dayInfo = document.querySelector<HTMLElement>("#overview")!;
+document.querySelector("#assistant")!.innerHTML = askEditor();
+const composer = document.querySelector<HTMLFormElement>("#ask")!;
+const field = composer.querySelector<HTMLTextAreaElement>("[name=question]")!;
+const conversation = composer.querySelector<HTMLElement>("#conversation")!;
+const proposal = composer.querySelector<HTMLElement>("#proposal")!;
+const target = composer.querySelector<HTMLElement>("#target")!;
+const send = composer.querySelector<HTMLButtonElement>(".chat-actions .primary")!;
+const delegate = composer.querySelector<HTMLButtonElement>("[data-action=prepare-handoff]")!;
 let data: Snapshot;
 let visit = { id: "", since: 0 };
 let pending = false;
 let refreshing = false;
 let toastTimer = 0;
 let assistant: AbortController | undefined;
+let chatRequest: AbortController | undefined;
 
 document.querySelector("#command")!.innerHTML = button("ask", "Ask Devis", "", "ask", "ask");
 for (const [name, glyph] of [["today", "calendar"], ["projects", "folder"], ["inbox", "inbox"]] as const) {
@@ -56,7 +66,7 @@ function render(arrived = new Set<string>()) {
     if (anchor.getAttribute("href") === `#${name}`) anchor.setAttribute("aria-current", "page");
     else anchor.removeAttribute("aria-current");
   }
-  badge.textContent = String(attention(data).length);
+  badge.textContent = String(attentionCount(data));
   badge.hidden = badge.textContent === "0";
   const problems = Object.values(data.health).filter(v => v.problem);
   tools.innerHTML = button("focus", data.focus ? "Focused" : "Focus", "", data.focus ? "soft" : "text", "focus") +
@@ -65,6 +75,9 @@ function render(arrived = new Set<string>()) {
   const view = name === "inbox" ? inbox(data, filter, arrived)
     : name === "projects" ? projects(data, selected, tab, visit.since) : today(data, arrived);
   page.innerHTML = (problems.length ? button("settings", "Some updates are unavailable. Check sources", "", "warning", "sync") : "") + view;
+  dayInfo.hidden = name !== "today";
+  dayInfo.innerHTML = dayInfo.hidden ? "" : overview(data);
+  if (target.dataset.task && !data.tasks.some(t => t.id === target.dataset.task)) resetDraft();
   const input = page.querySelector<HTMLInputElement>("#quick input");
   if (input && draft) {
     input.value = draft.value;
@@ -102,34 +115,61 @@ async function summary(body: object) {
   }
 }
 
-async function ask(form: HTMLFormElement) {
-  if (assistant && !assistant.signal.aborted) return;
-  const field = form.querySelector<HTMLTextAreaElement>("[name=question]")!;
+function resetDraft() {
+  proposal.replaceChildren();
+  target.replaceChildren();
+  delete target.dataset.task;
+  field.placeholder = "Ask about my day or change my plan…";
+  send.innerHTML = `Send${icon("up")}`;
+  delegate.hidden = false;
+}
+
+async function launch(token: string) {
+  resetDraft();
+  const result = document.createElement("p");
+  result.className = "answer";
+  result.textContent = "Opening a new folder session. Check Copilot Desktop for any approval requests.";
+  conversation.append(result);
+  result.scrollIntoView({ block: "nearest" });
+  try {
+    const { url, title } = await post<{ url: string; title: string }>("delegate", { token });
+    result.innerHTML = `Sent to Copilot Desktop · <a href="${h(url)}" target="_blank" rel="noreferrer">${h(title)}${icon("open")}</a>`;
+  } catch (error) {
+    result.textContent = (error as Error).message;
+    result.classList.add("danger");
+  }
+}
+
+async function ask(direct = false) {
+  if (chatRequest || !data) return;
   const question = field.value.trim();
-  if (!question) return;
-  const request = assistant = new AbortController();
-  const conversation = form.querySelector<HTMLElement>("#conversation")!;
+  if (!question) return field.focus();
+  const request = chatRequest = new AbortController();
+  const task = target.dataset.task;
   const history = [...conversation.querySelectorAll("[data-replied]")].slice(-3).map(item => ({
     request: item.querySelector(".request")!.textContent, reply: item.querySelector(".answer")!.textContent,
   }));
-  const proposal = form.querySelector<HTMLElement>("#proposal")!;
   const token = proposal.querySelector<HTMLButtonElement>("[data-action=apply-plan]")?.dataset.id;
-  const send = form.querySelector<HTMLButtonElement>("footer .primary")!;
   const turn = document.createElement("div");
-  turn.innerHTML = `<p class="request">${h(question)}</p><p class="answer">Thinking…</p>`;
+  const title = data.tasks.find(t => t.id === task)?.title;
+  turn.innerHTML = `${title ? `<small>Update · ${h(title)}</small>` : ""}<p class="request">${h(question)}</p><p class="answer">Thinking…</p>`;
   const reply = turn.querySelector<HTMLElement>(".answer")!;
   conversation.append(turn);
-  proposal.inert = send.disabled = true;
+  proposal.inert = send.disabled = delegate.disabled = true;
   field.value = "";
-  field.placeholder = "Refine the draft or ask another question…";
   field.focus();
   reply.scrollIntoView({ block: "nearest" });
   try {
-    const result = await post<DevisReply>("ask", { question, token, history }, request.signal);
+    const result = await post<DevisReply>("ask", { question, token, history, task, delegate: direct }, request.signal);
+    if (request.signal.aborted) return;
     reply.textContent = result.answer;
-    turn.dataset.replied = "";
-    if (result.plan) proposal.innerHTML = planPreview(data, result.plan);
-    (result.plan ? proposal : reply).scrollIntoView({ block: "nearest" });
+    if (!task && !result.handoff && !result.update) turn.dataset.replied = "";
+    const preview = replyPreview(data, result);
+    if (preview) {
+      proposal.innerHTML = preview;
+      if (result.plan) field.placeholder = "Refine the draft or ask another question…";
+    }
+    (preview ? proposal : reply).scrollIntoView({ block: "nearest" });
   } catch (error) {
     if (!request.signal.aborted) {
       reply.textContent = (error as Error).message;
@@ -138,8 +178,10 @@ async function ask(form: HTMLFormElement) {
       reply.scrollIntoView({ block: "nearest" });
     }
   } finally {
-    proposal.inert = send.disabled = false;
-    if (assistant === request) assistant = undefined;
+    if (chatRequest === request) {
+      proposal.inert = send.disabled = delegate.disabled = false;
+      chatRequest = undefined;
+    }
   }
 }
 
@@ -241,13 +283,43 @@ async function click(action: string, id: string) {
       return;
     case "apply-plan":
       accept(await post<Snapshot>("plan/apply", { token: id }));
-      modal.close();
+      resetDraft();
       location.hash = "today";
       return feedback("Plan updated");
+    case "status":
+      if (!task) break;
+      if (chatRequest || proposal.childElementCount) throw new Error("Finish or discard the current draft first.");
+      if (field.value.trim() && target.dataset.task !== id) throw new Error("Send or clear your message before switching tasks.");
+      target.dataset.task = id;
+      target.innerHTML = `<span class="truncate" title="${h(task.title)}">Update · ${h(task.title)}</span>${tool("discard-plan", "Cancel update", "close")}`;
+      field.placeholder = "What changed? What's still pending?";
+      send.textContent = "Draft update";
+      delegate.hidden = true;
+      return field.focus();
+    case "save-status": {
+      const entry = proposal.querySelector<HTMLTextAreaElement>("[name=entry]")!.value;
+      const next = await post<Snapshot>("status/apply", { token: id, entry });
+      accept(next);
+      const saved = document.createElement("p");
+      saved.className = "answer saved";
+      saved.textContent = `Saved · ${entry}`;
+      conversation.append(saved);
+      resetDraft();
+      saved.scrollIntoView({ block: "nearest" });
+      return field.focus();
+    }
+    case "prepare-handoff": return void ask(true);
+    case "delegate": return void launch(id);
+    case "clear-chat":
+      conversation.replaceChildren();
+      field.value = "";
+      chatRequest?.abort();
+      resetDraft();
+      return field.focus();
     case "discard-plan":
-      modal.querySelector("#proposal")!.replaceChildren();
-      modal.querySelector<HTMLTextAreaElement>("[name=question]")!.focus();
-      return;
+      chatRequest?.abort();
+      resetDraft();
+      return field.focus();
     case "new": return show(taskEditor(data, freshTask("", id === "today", id === "backlog")));
     case "task": if (task) return show(taskEditor(data, task)); break;
     case "project": return show(projectEditor(data, projectOf(data, id)));
@@ -263,6 +335,12 @@ async function click(action: string, id: string) {
       break;
     }
     case "card": if (card) return show(cardDetails(data, card)); break;
+    case "acknowledge":
+      if (!card) break;
+      return change({ kind: "card", action: "done", id, changed: card.changed });
+    case "followed-up":
+      if (!task) break;
+      return change({ kind: "followed-up", id, date: task.followUp });
     case "open-session": return void await post("session", { id });
     case "session-link": {
       const link = modal.querySelector<HTMLInputElement>("[name=sessionLink]")!.value;
@@ -307,11 +385,12 @@ async function click(action: string, id: string) {
     }
     case "delete": return show(sheet("Delete task?", `<p>${h(task?.title ?? "")}</p><small>Linked messages and projects stay in Devis.</small>${button("remove", "Delete task", id, "outline danger")}${button("task", "Cancel", id, "text")}`));
     case "remove": return change({ kind: "remove", id });
-    case "ask":
+    case "ask": return field.focus();
     case "plan-chat":
-      show(askEditor(data, action === "plan-chat"));
-      modal.querySelector<HTMLTextAreaElement>("[name=question]")!.select();
-      return;
+      if (target.dataset.task || chatRequest) throw new Error("Finish the current update first.");
+      if (!field.value && !proposal.childElementCount) field.value = "Plan my day around my most important next steps.";
+      field.focus();
+      return field.select();
   }
   throw new Error("This item has changed. Refresh and try again.");
 }
@@ -361,7 +440,7 @@ async function submit(form: HTMLFormElement) {
       modal.close();
       return feedback("Settings saved");
     }
-    case "ask": return void ask(form);
+    case "ask": return void ask();
   }
 }
 
@@ -406,11 +485,10 @@ document.addEventListener("click", event => {
   else if (action) void perform(() => click(action, id ?? ""));
 });
 modal.addEventListener("close", () => assistant?.abort());
-modal.addEventListener("keydown", event => {
-  const field = event.target;
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing || !(field instanceof HTMLTextAreaElement) || field.name !== "question") return;
+field.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   event.preventDefault();
-  field.form?.requestSubmit();
+  composer.requestSubmit();
 });
 modal.addEventListener("change", event => {
   const input = event.target;

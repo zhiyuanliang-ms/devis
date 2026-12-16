@@ -1,5 +1,5 @@
-import type { Card, PlanPreview, Project, Snapshot, Task } from "../contracts.js";
-import { ago, button, empty, external, h, level, pending, prettyDate, priorityOrder, sessionAction, tool, workContext } from "./view.js";
+import type { Card, DevisReply, PlanPreview, Project, Snapshot, Task } from "../contracts.js";
+import { ago, button, empty, external, h, icon, level, pending, prettyDate, priorityOrder, sessionAction, tool, workContext } from "./view.js";
 
 export function sheet(title: string, content: string, form = "", submit = "", left = ""): string {
   return `<div class="sheet-title"><h2 id="sheet-title">${h(title)}</h2>${tool("close", "Close", "close")}</div>
@@ -18,6 +18,7 @@ export function taskEditor(s: Snapshot, task: Partial<Task>, card = ""): string 
   return sheet(task.id ? "Task" : "New task", `
     ${hidden("id", task.id || "")}${hidden("card", card)}
     <label>Task<input name="title" value="${h(task.title ?? "")}" placeholder="What needs to move forward?" maxlength="300" required autofocus></label>
+    ${task.lastUpdate ? `<div><small>Last update · ${ago(task.lastUpdate.at)}</small>${h(task.lastUpdate.text)}</div>` : ""}
     ${task.id ? workContext(s, s.taskContext[task.id]) : ""}
     <div class="fields">
       <label>Project<select name="project">${options([["", "Standalone"], ...s.projects.map(p => [p.id, p.title])], task.project ?? "")}</select></label>
@@ -46,7 +47,7 @@ export function projectEditor(s: Snapshot, project?: Project, folder = ""): stri
     <label>Project name<input name="title" value="${h(project?.title ?? context?.title ?? "")}" maxlength="160" required autofocus></label>
     <label>Goal<textarea rows="3" name="goal" maxlength="1000" placeholder="What outcome are you working toward?">${h(project?.goal ?? "")}</textarea></label>
     <label>Knowledge<select name="folder">${options(choices, project?.folder || folder)}</select></label>
-    <small>${s.workspace ? "The local README supplies the goal if you leave it blank. Devis never writes to it." : "Connect your workspace in Settings to link a local project."}</small>
+    <small>${s.workspace ? "The README supplies the goal when blank. Only a status update you confirm writes to its Progress section." : "Connect your workspace in Settings to link a local project."}</small>
     `, "project", "Save project");
 }
 
@@ -69,17 +70,37 @@ export function planEditor(s: Snapshot): string {
     `, "plan", "Set my plan");
 }
 
-export function askEditor(s: Snapshot, planning: boolean): string {
-  const example = planning ? "Plan my day around my most important next steps." : "";
-  return sheet("Ask Devis", `
-    <div id="conversation" role="log"></div>
-    <div id="proposal"></div>
-    <label>Ask a question or change today's plan
-      <textarea name="question" maxlength="1200" rows="3" required autofocus placeholder="Put the review first and take the last task off today.">${example}</textarea>
-    </label>
-    <small>Enter to send · Shift+Enter for a new line · Win+H to dictate</small>
-    <small>Copilot sees your request, open task titles, schedule and recent updates${s.workspace ? ", plus short Knowledge excerpts" : ""}. Review changes before applying them.</small>`,
-    "ask", "Send");
+export function askEditor(): string {
+  return `<div class="chat-head">${icon("ask")}<h2>Ask Devis</h2>${tool("clear-chat", "New conversation", "plus")}</div>
+    <form id="ask" data-form="ask">
+      <div id="thread">
+        <div id="conversation" role="log"></div>
+        <p class="welcome">Plan your day or record an update here. Delegate work to a new Copilot Desktop session.</p>
+        <div id="proposal"></div>
+      </div>
+      <div class="composer">
+        <div id="target"></div>
+        <textarea name="question" aria-label="Message Devis" maxlength="1200" rows="3" required placeholder="Ask about my day or change my plan…"></textarea>
+        <div class="chat-actions">${button("prepare-handoff", "Delegate", "", "text", "session")}
+          <button class="primary" title="Enter to send · Shift+Enter for a new line · Win+H to dictate">Send${icon("up")}</button>
+        </div>
+      </div>
+    </form>`;
+}
+
+export function replyPreview(s: Snapshot, result: DevisReply): string {
+  if (result.plan) return planPreview(s, result.plan);
+  const discard = button("discard-plan", "Discard", "", "text");
+  const { update, handoff } = result;
+  if (update) return `<h3>${h(update.task)}</h3>
+    <small>${h(update.day)} · ${update.document ? `${h(update.document)} → Progress` : "Devis only · No linked Knowledge folder"}</small>
+    <textarea name="entry" aria-label="Progress entry" maxlength="600" rows="4">${h(update.entry)}</textarea>
+    <div class="actions">${button("save-status", "Save update", update.token, "primary", "check")}${discard}</div>`;
+  if (handoff) return `<h3>New Copilot Desktop session</h3><small>${h(handoff.workspace)} · Interactive</small>
+    <p class="assignment">${h(handoff.request)}</p>
+    <small>Desktop uses a launcher chat to open the folder. Only the new session receives this assignment.</small>
+    <div class="actions">${button("delegate", "Start in Copilot", handoff.token, "primary", "open")}${discard}</div>`;
+  return "";
 }
 
 export function planPreview(s: Snapshot, plan: PlanPreview): string {
@@ -104,7 +125,7 @@ export function history(s: Snapshot, project?: Project): string {
         const stamp = new Date(event.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
         const name = project ? "" : s.projects.find(p => (p.folder || p.id) === event.project)?.title || event.project;
         const card = event.card && s.cards.find(c => c.id === event.card);
-        const task = s.tasks.find(t => t.id === event.key);
+        const task = s.tasks.find(t => t.id === (event.task || event.key));
         const link = event.url ? external(event.url, event.text) : card ? button("card", event.text, card.id, "text") :
           task ? button("task", event.text, task.id, "text") : h(event.text);
         return `<div class="activity"><time>${h(stamp)}</time><div>${name ? `<small>${h(name)}</small>` : ""}${link}</div></div>`;
@@ -174,16 +195,17 @@ export function preferences(s: Snapshot): string {
     ${check("mail", "Outlook · Focused mail from people", c.mail)}
     ${check("calendar", "Calendar and meeting action items", c.calendar)}
     ${check("s360", "S360 action items", c.s360)}
-    ${check("summaries", "Summarize messages with Copilot", c.summaries, "Send excerpts of new chats and email to your Copilot for classification. No tools or automatic actions.")}
+    ${check("summaries", "Summarize work messages with Copilot", c.summaries, "Filter out obvious social and personal messages locally. Send remaining excerpts to Copilot for classification. Keep only work updates and direct requests.")}
     <h3>Local Copilot sessions</h3>
     ${check("hooks", "Follow Copilot activity", c.hooks, "Install a personal hook for local turn status. Read session names and launch targets from local Copilot Desktop and VS Code indexes, including today's activity in this workspace. Turn this off before uninstalling.")}
     ${check("excerpts", "Show a short reply preview", c.excerpts, "Read the last answer locally when a matching Copilot transcript is available. No prompts or full transcripts are copied.")}
     ${check("sound", "Notify me when Copilot has a reply", c.sound, "Play the system sound for alerts. Focus mutes all interruptions.")}
     <h3>Local workspace</h3>
-    <small id="folder-name">${h(s.workspace || "Link Knowledge, NoobsGuide and ProjectContext. Read only.")}</small>
+    <small id="folder-name">${h(s.workspace || "Link Knowledge, NoobsGuide and ProjectContext.")}</small>
     <div class="actions">${button("choose", "Choose folder", "", "outline", "page")}${button("disconnect", "Disconnect", "", "text")}</div>
+    <small>Only confirmed updates write to a linked Knowledge README. Chat uses task titles, schedule, recent work and short Knowledge excerpts. Devis never runs assigned work itself.</small>
     ${check("autoPlan", "Plan my day automatically", c.autoPlan, "On first open each day, send short Knowledge excerpts, open tasks, project updates and calendar times to Copilot. Keep my own picks and fill up to three spots. Devis may replace its previous picks, never delete tasks.")}
-    ${check("dailyReview", "Track project progress and review my day", c.dailyReview, "Check PRs linked to tasks and next steps every 30 minutes via gh and Azure CLI. After 18:00 local time or on return, send titles and statuses to Copilot for a short check-in. Keep 7 days locally. No edits to Knowledge.")}
+    ${check("dailyReview", "Track project progress and review my day", c.dailyReview, "Check PRs linked to tasks and next steps every 30 minutes via gh and Azure CLI. After 18:00 local time or on return, send titles and statuses to Copilot for a short check-in. Keep 7 days locally. Automatic checks never edit Knowledge.")}
     <h3>Last sync</h3>
     ${Object.entries(s.health).map(([name, status]) => `<div class="sync-info"><strong>${h(name)}</strong><small>${h(status.problem || ago(status.at))}</small></div>`).join("") || "<small>No sources have reported yet.</small>"}
     <hr><small>Closing the window keeps the planner in the system tray. Use Quit to stop it.</small>

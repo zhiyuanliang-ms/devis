@@ -3,6 +3,7 @@ import { summarize } from "../../../src/core/index.mjs";
 import type { Context, DevisReply, PlanPreview, Project, Reference, Task } from "../contracts.js";
 import { command, Invalid, localDay, object, Store, text, type State } from "./desk.mjs";
 import { rememberSources, stepKey, taskContext } from "./references.mjs";
+import { handoff, TaskUpdates } from "./updates.mjs";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const titleKey = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
@@ -57,6 +58,7 @@ function inputs(state: State, notes: Context[], today: string, automatic: boolea
         const evidence = taskContext(state, t, notes);
         return { ref, title: excerpt(t.title), project: excerpt(state.projects.find(p => p.id === t.project)?.title ?? ""),
             subject: excerpt(evidence.subject).slice(0, 200), prs: facts(evidence.links), caveat: evidence.caveat,
+            reported: t.lastUpdate && { day: localDay(t.lastUpdate.at), progress: excerpt(t.lastUpdate.text) },
             priority: t.priority, planned: t.planned, eligible: automatic ? eligible(t, today) : undefined,
             status: t.status, due: t.due, followUp: t.followUp };
     });
@@ -84,6 +86,10 @@ Name the change, not just the PR number. Prefer checked PR status and dated prog
 A merge is not a rollout, and a plan or chat is not completed work. Don't propose merging an already merged or closed PR.
 Respect dependencies, recent progress, deadlines and follow-up dates. Avoid duplicates. Do not claim you checked live status or performed work.`;
 const chat = `${format}
+You are a secretary, not a developer. Only answer questions about this desk, organize plans, record progress or delegate.
+For assignments to do work (code, PR review, research, translation, troubleshooting, releases, messages or external actions),
+return {"handoff":true,"plan":null}. Do not do the work, give a solution or claim anything started. Scheduling a task is not assigning it.
+For a user reporting progress on one clearly identified existing task, return {"updateRef":"T1","plan":null}. If unsure, ask which task.
 Respond in the language of the user's request. For questions or ambiguous instructions, answer or ask for clarification with "plan":null.
 For a plan request, return a proposed complete ordered list for today. Keep existing planned tasks unless the user asks to drop them.
 Omitting a task removes it from today only. An empty list clears today. Never mark work done or delete a task.
@@ -92,7 +98,7 @@ Only for a user-specified new task, use {"ref":"new","title":"...","project":"P1
 If the user asks to move a task first, adjust priority as needed. Never turn an inbox item into work without their request.
 Summarize the proposed changes, not a claim that they have already been applied.`;
 
-function parse(raw: string): { answer: string; plan: unknown[] | null } {
+function parse(raw: string): { answer: string; plan: unknown[] | null; handoff?: boolean; updateRef?: string } {
     let result;
     try {
         result = object(JSON.parse(raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")));
@@ -100,6 +106,8 @@ function parse(raw: string): { answer: string; plan: unknown[] | null } {
         if (!(error instanceof SyntaxError)) throw error;
         throw new Invalid("Copilot did not return a readable plan. Nothing changed. Try again.");
     }
+    if (result.handoff === true) return { handoff: true, answer: "", plan: null };
+    if (result.updateRef) return { updateRef: text(result.updateRef, "a task reference", 24, true), answer: "", plan: null };
     if (result.plan !== null && !Array.isArray(result.plan)) throw new Invalid("Missing plan. Nothing changed.");
     return { answer: text(result.answer, "a reply", 4000, true), plan: result.plan };
 }
@@ -190,12 +198,15 @@ function preview(original: State, next: Selection, token: string, notes: Context
 }
 
 export class Planner {
+    readonly updates: TaskUpdates;
     private pending?: { token: string; base: string; next: Selection };
     private active?: AbortController;
     private attempted = "";
     private problem = "";
 
-    constructor(private store: Store, private knowledge: () => Context[], private model = summarize) {}
+    constructor(private store: Store, private knowledge: () => Context[], private model = summarize) {
+        this.updates = new TaskUpdates(store, model);
+    }
 
     get status() {
         return { running: !!this.active, problem: this.problem };
@@ -276,6 +287,14 @@ Use T refs without changes or K refs with concise titles. Return an empty plan i
         });
         const result = parse(await this.model(JSON.stringify({ conversation, request: question, data: catalog.data }), chat, { signal }));
         signal.throwIfAborted();
+        if (result.handoff) return handoff(question, state.workspace);
+        if (result.updateRef) {
+            const task = catalog.tasks.get(result.updateRef);
+            if (!task || !state.tasks.some(t => t.id === task.id) || basis(this.store.data, this.knowledge(), localDay()) !== base) {
+                throw new Invalid("Choose Update on the task you want to change.");
+            }
+            return this.updates.draft(task.id, question, signal);
+        }
         if (!result.plan) return { answer: result.answer };
         if (basis(this.store.data, this.knowledge(), localDay()) !== base) throw new Invalid("Your plan changed. Ask again to use the latest version.");
         const next = selection(state, current, catalog, result.plan, false, Date.now());
