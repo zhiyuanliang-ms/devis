@@ -12,7 +12,7 @@ export interface State extends Desk {
 }
 
 export const defaults = (): State => ({
-    tasks: [], projects: [], agenda: [], cards: [], planDate: "", focus: false, workspace: "", health: {},
+    tasks: [], projects: [], agenda: [], cards: [], planDate: "", workspace: "", health: {},
     progress: emptyProgress(),
     settings: {
         orgs: [], autoPlan: false, dailyReview: false, teams: false, mail: false, calendar: false, s360: false,
@@ -38,6 +38,7 @@ export class Store {
             || !Array.isArray(saved.data?.cards) || !saved.data?.settings || !saved.data.cursors) {
             throw new Error(`Cannot read ${this.path}. Your file has not been changed.`);
         }
+        delete saved.data.focus;
         this.data = saved.data;
         this.data.settings.autoPlan ??= false;
         this.data.settings.dailyReview ??= false;
@@ -264,9 +265,6 @@ export function command(state: State, input: unknown, folders: readonly string[]
             state.planDate = localDay(now);
             return;
         }
-        case "focus":
-            state.focus = !state.focus;
-            return;
         default:
             throw new Invalid("Unknown action.");
     }
@@ -287,7 +285,7 @@ export function receive(state: State, notices: Notice[], now = Date.now()): Noti
         card.parts = [next, ...card.parts.filter(p => p.id !== next.id)].sort((a, b) => b.at - a.at).slice(0, 8);
         card.changed = next.session === "recent" ? next.at : now;
         card.dismissed = false;
-        if (!card.quiet && !state.focus && card.later <= localDay(now)
+        if (!card.quiet && card.later <= localDay(now)
             && (next.level === "urgent" || (next.session && ["input", "ready", "failed"].includes(next.session)))) {
             alerts.set(card.id, next);
         } else if (next.session) alerts.delete(card.id);

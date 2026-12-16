@@ -199,7 +199,7 @@ export function preferences(s: Snapshot): string {
     <h3>Local Copilot sessions</h3>
     ${check("hooks", "Follow Copilot activity", c.hooks, "Install a personal hook for local turn status. Read session names and launch targets from local Copilot Desktop and VS Code indexes, including today's activity in this workspace. Turn this off before uninstalling.")}
     ${check("excerpts", "Show a short reply preview", c.excerpts, "Read the last answer locally when a matching Copilot transcript is available. No prompts or full transcripts are copied.")}
-    ${check("sound", "Notify me when Copilot has a reply", c.sound, "Play the system sound for alerts. Focus mutes all interruptions.")}
+    ${check("sound", "Notify me when Copilot has a reply", c.sound, "Play the system sound for alerts.")}
     <h3>Local workspace</h3>
     <small id="folder-name">${h(s.workspace || "Link Knowledge, NoobsGuide and ProjectContext.")}</small>
     <div class="actions">${button("choose", "Choose folder", "", "outline", "page")}${button("disconnect", "Disconnect", "", "text")}</div>

@@ -4,9 +4,9 @@
 
 This fork's `personal` branch builds **Devis Personal** separately from the original app. Run `npm ci` once, then `npm run personal`, or build the Windows installer with `npm run installer:personal`. The installer is under `out\personal-installer`. The commands in **Install** below install the original app, not this edition.
 
-The window uses a fixed VS Code Dark Modern theme. **Ask Devis** stays on the right across Today, Projects and Inbox; the title bar shortcut focuses the composer. Open **Today → Workspace notes** to connect a local folder, or use the gear to choose your sources.
+The window uses a fixed VS Code Dark Modern theme. **Ask Devis** stays on the right across Today, Projects and Inbox; the title bar shortcut focuses the composer. Open **Workspace notes** in the top toolbar to connect a local folder, or use the gear to choose your sources.
 
-**Today** keeps your own picks until you change them. **Projects** holds ongoing work, backlog and completed tasks. **Inbox** groups requests, updates, sessions and miscellaneous items. No reply, merge or session event completes a task for you. **Focus** silences alerts. Closing the window keeps monitoring in the tray; Quit stops it.
+**Today** keeps your own picks until you change them. **Projects** holds ongoing work, backlog and completed tasks. **Inbox** groups requests, updates, sessions and miscellaneous items. No reply, merge or session event completes a task for you. Closing the window keeps monitoring in the tray; Quit stops it.
 
 ### Planning with Devis
 
@@ -31,7 +31,7 @@ Enable **Track project progress and review my day** in Settings (or pass `--dail
 In **Settings**, choose sources individually. Nothing is connected by default.
 
 - Enter Azure DevOps organization names for assigned and authored PRs (`az login`). Teams, Outlook, calendar and S360 use your local Agency MCP servers. The planner doesn't run reviews, workers or pipelines.
-- Connect a local folder with `Knowledge\<project>\README.md`, `NoobsGuide` and/or `ProjectContext`. Track projects through **Projects → Workspace notes**. Only a confirmed progress update writes to a linked README.
+- Connect a local folder with `Knowledge\<project>\README.md`, `NoobsGuide` and/or `ProjectContext`. Track projects through **Workspace notes**. Only a confirmed progress update writes to a linked README.
 - **Follow Copilot activity** installs `devis-personal.json` under your Copilot user hooks directory. Start a new local session with a [compatible Copilot harness](https://code.visualstudio.com/docs/agent-customization/hooks). Hook availability depends on the client and policy. `agentStop` means a turn ended, not task completion. Turn this setting off before uninstalling.
 - Activity uses local session names and read-only Copilot Desktop and VS Code (including Insiders) indexes. The arrow opens the original session when the client mapping is unambiguous. **Recent** means the client recorded workspace activity today, not that a turn finished. When no mapping is available, use **Session details and manual link** to paste a Desktop link.
 - Reply previews are optional and local. For a matching local `events.jsonl`, **TL;DR with Copilot** sends the current reply only when clicked.

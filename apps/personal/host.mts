@@ -123,7 +123,7 @@ export async function startDesk(host: Host, planningModel = summarize, lookupPul
 
     function notify(alerts: Notice[]) {
         const latest = alerts.filter(n => Date.now() - n.at < (n.session ? 2 : 30) * minute).sort((a, b) => b.at - a.at)[0];
-        if (latest && !closed && !store.data.focus) host.notify(latest, store.data.settings.sound);
+        if (latest && !closed) host.notify(latest, store.data.settings.sound);
     }
 
     function readSessions(scan = false) {

@@ -69,14 +69,14 @@ function render(arrived = new Set<string>()) {
   badge.textContent = String(attentionCount(data));
   badge.hidden = badge.textContent === "0";
   const problems = Object.values(data.health).filter(v => v.problem);
-  tools.innerHTML = button("focus", data.focus ? "Focused" : "Focus", "", data.focus ? "soft" : "text", "focus") +
+  tools.innerHTML = button("library", "Workspace notes", "", "text", "page") +
     tool("refresh", data.syncing || data.reviewing ? "Refreshing" : "Refresh", "sync", "", data.syncing || data.reviewing ? "busy" : "") +
     tool("settings", "Settings", "settings", "", problems.length ? "warn" : "");
   const view = name === "inbox" ? inbox(data, filter, arrived)
     : name === "projects" ? projects(data, selected, tab, visit.since) : today(data, arrived);
   page.innerHTML = (problems.length ? button("settings", "Some updates are unavailable. Check sources", "", "warning", "sync") : "") + view;
-  dayInfo.hidden = name !== "today";
-  dayInfo.innerHTML = dayInfo.hidden ? "" : overview(data);
+  dayInfo.innerHTML = name === "today" ? overview(data).trim() : "";
+  dayInfo.hidden = !dayInfo.childElementCount;
   if (target.dataset.task && !data.tasks.some(t => t.id === target.dataset.task)) resetDraft();
   const input = page.querySelector<HTMLInputElement>("#quick input");
   if (input && draft) {
@@ -188,7 +188,7 @@ async function ask(direct = false) {
 function accept(next: Snapshot) {
   if (data && next.revision < data.revision) return;
   const arrived = new Set<string>();
-  if (data && !next.focus) {
+  if (data) {
     for (const card of next.cards) {
       if (card.parts[0].session === "ready" && data.cards.find(c => c.id === card.id)?.changed !== card.changed) arrived.add(card.id);
     }
@@ -239,9 +239,6 @@ async function click(action: string, id: string) {
   const task = data.tasks.find(t => t.id === id);
   const card = data.cards.find(c => c.id === id);
   switch (action) {
-    case "focus":
-      await change({ kind: "focus" });
-      return feedback(data.focus ? "Focus on. Alerts muted; tracking continues." : "Focus off");
     case "refresh":
       accept(await post<Snapshot>("refresh", {}));
       return;

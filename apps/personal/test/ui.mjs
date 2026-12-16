@@ -26,11 +26,12 @@ store.change(state => {
     const project = state.projects[0].id;
     for (const item of [
         task("Review the index migration", "Check the rollout sequence", { project, priority: "high" }),
-        task("Agree on a preview date", "Compare the two release windows"),
+        task("Agree on a preview date", "Compare the two release windows", { due: "2027-01-01" }),
         task("Publish the client package", "Check release notes and version"),
         task("Confirm the staging window", "", { planned: false, status: "waiting", waitingFor: "Platform team", project }),
         task("Explore the new search layout", "", { planned: false, status: "backlog" }),
     ]) command(state, { kind: "task", task: item }, []);
+    state.tasks[2].autoPlanned = true;
     state.settings.calendar = true;
     state.health.Calendar = { at: now, problem: "" };
     state.agenda = ["Design review", "Project sync", "Focus time"].map((subject, i) => ({
@@ -91,6 +92,10 @@ async function testUI() {
         throw new Error(`Timed out: ${expression}. ${await run("document.body.innerText.slice(-500)")}`);
     };
     const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    const checkUpdates = async () => {
+        const positions = await run(`Array.from(document.querySelectorAll('.task [data-action=status]'), b => b.getBoundingClientRect().left)`);
+        assert.ok(positions.length > 1 && Math.max(...positions) - Math.min(...positions) < 1, `Update column: ${positions}`);
+    };
     const screenshot = async name => {
         if (!process.env.DEVIS_PERSONAL_CAPTURE) return;
         mkdirSync(process.env.DEVIS_PERSONAL_CAPTURE, { recursive: true });
@@ -102,7 +107,8 @@ async function testUI() {
     await browser.loadURL(desk.url);
     await until("document.querySelectorAll('.task').length === 3");
     assert.equal(await run("getComputedStyle(document.querySelector('#quick input')).colorScheme"), "dark");
-    assert.doesNotMatch(await run("document.body.innerText"), /Pickup reminder|Pipelines|Workers|Daily Recap/);
+    assert.doesNotMatch(await run("document.body.innerText"), /Pickup reminder|Pipelines|Workers|Daily Recap|Schedule|Project sync|\bFocus\b/i);
+    await checkUpdates();
     await screenshot("today");
     await click("[data-action=ask]");
     await until("document.activeElement === document.querySelector('#ask [name=question]')");
@@ -116,8 +122,6 @@ async function testUI() {
     await screenshot("plan");
     await run("document.querySelector('input[name=chosen]').click(); document.querySelector('dialog form').requestSubmit()");
     await until("!document.querySelector('dialog[open]') && document.querySelectorAll('.task').length === 2");
-    await click("[data-action=focus]");
-    await until("document.body.innerText.includes('Focused')");
     await run("document.querySelector('#quick input').value='Read <example> code'; document.querySelector('#quick').requestSubmit()");
     await until("document.querySelector('#page').innerText.includes('Read <example> code')");
     assert.equal(await run("document.querySelectorAll('example').length"), 0);
@@ -141,11 +145,13 @@ async function testUI() {
     await until("document.querySelector('#page').innerText.includes('Explore the new search layout')");
     await click(".project-nav a:nth-of-type(3)");
     await until("document.querySelector('.project-intro')");
+    await checkUpdates();
     await screenshot("projects");
     await click("a[href='#today']");
     await until("document.querySelectorAll('.task').length === 4");
     browser.setContentSize(740, 520);
     await until("innerWidth <= 750");
+    await checkUpdates();
     await screenshot("narrow");
     assert.equal(await run(`['html', '#page', '.tabbar', '#assistant'].every(selector => {
         const el = document.querySelector(selector);
@@ -164,14 +170,14 @@ async function testUI() {
     await screenshot("settings");
     await click("[data-action=close]");
     await browser.loadURL(desk.url);
-    await until("document.querySelectorAll('.task').length === 4 && document.body.innerText.includes('Focused')");
+    await until("document.querySelectorAll('.task').length === 4");
     await desk.close();
     desk = await start(join(root, "fresh"));
     browser.setContentSize(1210, 840);
     await browser.loadURL(desk.url);
     await until("document.querySelector('#quick') && document.body.innerText.includes('Connect sources')");
     await screenshot("first-run");
-    await click("aside [data-action=library]");
+    await click("#tools [data-action=library]");
     await until("document.querySelector('dialog[open] [data-action=choose]')");
     await click("dialog [data-action=choose]");
     await until("document.querySelector('dialog [data-action=import]')");

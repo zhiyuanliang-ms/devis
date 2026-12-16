@@ -5,7 +5,6 @@ export const h = (value: string | number) => String(value).replaceAll("&", "&amp
 const paths = {
   plus: "M12 5v14M5 12h14",
   ask: "m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4Z",
-  focus: "M9 4H5a1 1 0 0 0-1 1v4m11-5h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4m4-3a4 4 0 1 0 8 0 4 4 0 1 0-8 0Z",
   settings: "m10 2-.5 2.4-2 .9L5.4 4 3 7.8l1.8 1.6v2.1L2.5 13l1.6 4.1 2.6-.2 1.6 1.5.2 2.6 4.4.7 1-2.4 2-.8 2.2 1.2 3-3.3-1.4-2.1.5-2.2 2-1.1-1.4-4.2-2.4.1-1.7-1.5-.4-2.6L10 2ZM8.6 12a3.4 3.4 0 1 0 6.8 0 3.4 3.4 0 1 0-6.8 0Z",
   sync: "M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6",
   calendar: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18m-14 5h3",
@@ -35,7 +34,6 @@ export function external(url: string, title: string): string {
   return /^https:\/\//i.test(url) ? `<a href="${h(url)}" rel="noopener noreferrer" target="_blank">${h(title)}${icon("open")}</a>` : "";
 }
 export const prettyDate = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-const time = (date: string) => new Date(date).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 export function ago(at: number): string {
   const mins = Math.floor((Date.now() - at) / 60000);
   return mins < 1 ? "Just now" : mins < 60 ? `${mins}m ago` : mins < 1440 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / 1440)}d ago`;
@@ -106,9 +104,9 @@ function taskRow(s: Snapshot, t: Task, previous?: Task): string {
     </div>
     ${t.autoPlanned ? `<span class="auto-pick" title="Planned by Devis. Edit to keep it in future plans." aria-label="Planned by Devis">${icon("ask")}</span>` : ""}
     ${due && !checked ? `<span class="due ${due < s.today ? "late" : ""}">${due === s.today ? "Due today" : prettyDate(due)}</span>` : ""}
-    ${checked ? "" : button("status", "Update", t.id, "mini update-task", "chat")}
     ${previous && previous.priority === t.priority ? tool("up", "Move up", "up", t.id, "on-hover") : ""}
     ${checked ? "" : t.planned ? tool("planned", "Take out of today's plan", "close", t.id, "on-hover") : button("planned", "Today", t.id, "soft mini", "plus")}
+    ${checked ? "" : button("status", "Update", t.id, "mini update-task", "chat")}
   </div>`;
 }
 
@@ -153,19 +151,6 @@ function needs(s: Snapshot, arrived: Set<string>, limit?: number) {
     `<div class="row"><button class="body" data-action="task" data-id="${h(item.id)}"><strong>Follow up · ${h(item.title)}</strong>
     <small>${h(item.waitingFor)}</small></button><span class="due late">${prettyDate(item.followUp)}</span>
     ${button("followed-up", "Done", item.id, "mini acknowledge", "check")}</div>`).join("");
-}
-
-function agenda(s: Snapshot): string {
-  if (!s.settings.calendar) return button("settings", "Connect calendar", "", "text", "calendar");
-  const upcoming = s.agenda.filter(e => Date.parse(e.end) > Date.now());
-  const timeline = (events: Snapshot["agenda"]) => events.map(e => {
-    const active = !e.allDay && Date.now() >= Date.parse(e.start) && Date.now() < Date.parse(e.end);
-    return `<div class="event ${active ? "current" : ""}"><time>${e.allDay ? "All day" : time(e.start)}</time>
-      <div>${external(e.url, e.subject) || h(e.subject)}${e.allDay ? "" : `<small>${active ? "Now · " : ""}Until ${time(e.end)}</small>`}</div></div>`;
-  }).join("");
-  const past = s.agenda.filter(e => !upcoming.includes(e));
-  return (upcoming.length ? timeline(upcoming) : empty(s.syncing ? "Reading your schedule…" : "Nothing else scheduled.")) +
-    (past.length ? `<details><summary>Earlier (${past.length})</summary>${timeline(past)}</details>` : "");
 }
 
 export const header = (title: string, count: number | null, action = "") =>
@@ -216,8 +201,7 @@ export function today(s: Snapshot, arrived: Set<string>): string {
 
 export function overview(s: Snapshot): string {
   const waiting = s.tasks.filter(t => t.status === "waiting").sort((a, b) => (a.followUp || "9999").localeCompare(b.followUp || "9999"));
-  return `<section>${header("Schedule", null, button("library", "Workspace notes", "", "text", "page"))}${agenda(s)}</section>
-    ${checkIn(s)}
+  return `${checkIn(s)}
     ${waiting.length ? `<section>${header("Waiting for", waiting.length)}
       ${waiting.map(t => `<button class="body waiting" data-action="task" data-id="${h(t.id)}">
         <strong>${h(t.waitingFor)}</strong><small>${h(t.title)}${t.followUp ? ` · ${prettyDate(t.followUp)}` : ""}</small></button>`).join("")}
@@ -271,7 +255,6 @@ export function projects(s: Snapshot, selected: string, filter: string, lastVisi
         ${projectLink("loose", "Standalone", s.tasks.filter(t => !t.project && t.status !== "done").length)}
         <hr>${s.projects.map(p => projectLink(p.id, p.title, s.tasks.filter(t => t.project === p.id && t.status !== "done").length)).join("")}
         ${button("project", "New project", "", "text", "plus")}
-        ${button("library", "Workspace notes", "", "text", "page")}
       </div>
       <div class="content">
         <div class="headline"><h1>${h(current?.title ?? (selected === "loose" ? "Standalone" : "All work"))}</h1>

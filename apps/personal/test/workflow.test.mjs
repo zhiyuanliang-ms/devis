@@ -482,22 +482,22 @@ test("one request across multiple sources, explicit planning, and no automatic c
     assert.deepEqual(new Store(root).data, data, "invalid edits don't replace the saved plan");
 });
 
-test("urgent versus miscellaneous, snooze, focus and out-of-order session events", () => {
+test("old focus preferences no longer mute alerts; snooze and per-card mute still work", t => {
     assert.equal(triage("Urgent: pickup code 123456, please collect", false), "misc");
     assert.equal(triage("Can you review today?", false), "action");
     assert.equal(triage("Can you review ASAP?", false), "urgent");
     assert.equal(triage("Can you review ASAP?", true), "update");
-    const s = defaults();
+    const root = scratch(t);
+    new Store(root).change(state => { state.focus = true; });
+    const s = new Store(root).data;
     const turn = { ...request, source: "Copilot", session: "ready", level: "update" };
     assert.equal(receive(s, [turn]).length, 1);
     command(s, { kind: "card", id: turn.id, action: "later", date: "2099-04-01" }, []);
     assert.deepEqual(receive(s, [{ ...turn, version: "2" }]), []);
     command(s, { kind: "card", id: turn.id, action: "restore" }, []);
-    command(s, { kind: "focus" }, []);
-    assert.deepEqual(receive(s, [{ ...turn, version: "3" }]), []);
+    assert.equal(receive(s, [{ ...turn, version: "3" }]).length, 1);
     receive(s, [{ ...turn, version: "late", at: turn.at - 1 }]);
     assert.equal(s.cards[0].parts[0].version, "3");
-    command(s, { kind: "focus" }, []);
     command(s, { kind: "card", id: turn.id, action: "quiet" }, []);
     assert.deepEqual(receive(s, [{ ...turn, version: "4" }]), []);
 });
@@ -687,7 +687,7 @@ test("personal updates exclude regular Devis builds and require a matching Windo
     assert.equal(personalRelease([...other, release]).url, "https://github.com/zhiyuanliang-ms/devis/releases/tag/personal-v1.2.3-personal.12");
 });
 
-test("Electron: plan, focus, promote a request, backlog, narrow layout and reload", t => {
+test("Electron: aligned updates, plan, promote a request, backlog, narrow layout and reload", t => {
     const env = { ...process.env, DEVIS_UI_TEST: scratch(t) };
     delete env.ELECTRON_RUN_AS_NODE;
     const output = execFileSync(electron, [fileURLToPath(new URL("./ui.mjs", import.meta.url))],

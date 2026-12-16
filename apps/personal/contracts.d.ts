@@ -151,7 +151,6 @@ export interface Desk {
     cards: Card[];
     agenda: Appointment[];
     planDate: string;
-    focus: boolean;
     workspace: string;
     settings: Settings;
     health: Record<string, Health>;
@@ -198,5 +197,4 @@ export type Command =
     | { kind: "visit"; id: string }
     | { kind: "card"; id: string; action: "dismiss" | "restore" | "later" | "quiet" | "watch"; date?: string }
     | { kind: "card"; id: string; action: "done"; changed: number }
-    | { kind: "plan"; ids: string[] }
-    | { kind: "focus" };
+    | { kind: "plan"; ids: string[] };
