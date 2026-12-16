@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Devis Personal</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="titlebar">
+      <a href="#today" class="brand" aria-label="Devis Personal home">
+        <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true">
+          <rect width="32" height="32" rx="5" fill="currentColor"/>
+          <path d="M9 9h6a7 7 0 0 1 0 14H9m0-7h7" stroke="white" stroke-width="3.1" stroke-linecap="round" fill="none"/>
+        </svg>
+        Devis Personal
+      </a>
+      <div id="command"></div>
+    </div>
+    <div class="tabbar">
+      <nav aria-label="Pages">
+        <a href="#today">Today</a>
+        <a href="#projects">Projects</a>
+        <a href="#inbox">Inbox <span id="badge" hidden></span></a>
+      </nav>
+      <div id="tools" class="actions"></div>
+    </div>
+  </header>
+  <div class="workbench">
+    <main id="page" tabindex="-1"><p class="empty">Opening your planner…</p></main>
+    <div id="rail">
+      <aside id="overview" aria-label="Today's overview"></aside>
+      <div id="assistant" role="complementary" aria-label="Ask Devis"></div>
+    </div>
+  </div>
+  <div id="toast" role="status" hidden></div>
+  <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

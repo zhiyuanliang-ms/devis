@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.web.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "rootDir": "web",
+    "outDir": "../../out/personal/apps/personal/web",
+    "noEmitOnError": true
+  },
+  "include": ["web/*.ts", "contracts.d.ts"]
+}

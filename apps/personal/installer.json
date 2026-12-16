@@ -1,0 +1,30 @@
+{
+  "appId": "Devis.Personal.Desktop",
+  "productName": "Devis Personal",
+  "executableName": "devis-personal",
+  "extraMetadata": {
+    "name": "devis-personal",
+    "productName": "Devis Personal",
+    "main": "apps/personal/main.mjs",
+    "description": "Your local planner for projects, requests and Copilot activity."
+  },
+  "directories": {
+    "output": "out/personal-installer",
+    "buildResources": "apps/personal"
+  },
+  "files": [
+    { "from": "out/personal", "to": ".", "filter": ["apps/personal/**/*", "src/core/*.mjs", "src/server.mjs", "src/http.mjs"] },
+    "package.json"
+  ],
+  "asar": false,
+  "publish": null,
+  "win": { "icon": "assets/icon.ico", "target": "nsis" },
+  "nsis": {
+    "oneClick": true,
+    "perMachine": false,
+    "artifactName": "Devis-Personal-Setup-${version}.exe",
+    "shortcutName": "Devis Personal",
+    "createDesktopShortcut": false,
+    "deleteAppDataOnUninstall": false
+  }
+}
