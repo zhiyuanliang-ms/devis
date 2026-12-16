@@ -67,9 +67,10 @@ function taskRow(s: Snapshot, t: Task, previous?: Task): string {
   const project = projectOf(s, t.project);
   const linked = s.cards.filter(c => t.links.includes(c.id)).sort((a, b) => b.changed - a.changed)[0];
   const recent = linked?.parts[0];
+  const note = t.knowledgeKey && t.notes === `Knowledge: ${t.title}` ? "From Knowledge" : t.notes.split("\n")[0];
   const meta = [
     project?.title, t.status === "waiting" ? `Waiting for ${t.waitingFor}` : "",
-    recent ? `${recent.source}: ${recent.detail}` : t.notes.split("\n")[0],
+    recent ? `${recent.source}: ${recent.detail}` : note,
   ].filter(Boolean).join(" · ");
   return `<div class="row task ${checked ? "done" : ""}">
     <button class="tick" data-action="done" data-id="${h(t.id)}" role="checkbox" aria-checked="${checked}" aria-label="${h(t.title)}">${checked ? icon("check") : ""}</button>
@@ -77,6 +78,7 @@ function taskRow(s: Snapshot, t: Task, previous?: Task): string {
       <strong>${t.priority === "high" && !checked ? '<span class="priority" title="High priority"></span>' : ""}${h(t.title)}</strong>
       ${meta ? `<small>${h(meta)}</small>` : ""}
     </button>
+    ${t.autoPlanned ? `<span class="auto-pick" title="Planned by Devis. Edit to keep it in future plans." aria-label="Planned by Devis">${icon("ask")}</span>` : ""}
     ${due && !checked ? `<span class="due ${due < s.today ? "late" : ""}">${due === s.today ? "Due today" : prettyDate(due)}</span>` : ""}
     ${previous && previous.priority === t.priority ? tool("up", "Move up", "up", t.id, "on-hover") : ""}
     ${checked ? "" : t.planned ? tool("planned", "Take out of today's plan", "close", t.id, "on-hover") : button("planned", "Today", t.id, "soft mini", "plus")}
@@ -138,8 +140,10 @@ export function today(s: Snapshot, arrived: Set<string>): string {
     <div class="headline"><div><h1>Today</h1><p class="date">${h(day)}</p></div>
       <div class="actions">${button("plan", planned ? "Edit plan" : "Plan today", "", "outline", "calendar")}${button("new", "New task", "today", "primary", "plus")}</div>
     </div>
-    <section>${header("My plan", mine.length)}
-      <div class="surface">${taskList(s, mine, "Choose from your backlog or add a task. Your plan stays until you change it.")}
+    <section>${header("My plan", mine.length, button("plan-chat", mine.length ? "Adjust with Devis" : "Plan with Devis", "", "text", "ask"))}
+      ${s.planning.running ? `<p class="planning" role="status">${icon("ask")} Planning from your workspace…</p>` : ""}
+      ${s.planning.problem ? `<div class="planning warning" role="alert">${h(s.planning.problem)}${button("retry-plan", "Retry", "", "text", "sync")}</div>` : ""}
+      <div class="surface">${!mine.length && s.planning.running ? "" : taskList(s, mine, "Choose from your backlog or tell Devis what to focus on.")}
         <form id="quick" class="quick">${icon("plus")}<input aria-label="Add to my plan" name="title" placeholder="Add to my plan" required maxlength="300" autocomplete="off"><kbd>Enter</kbd></form>
       </div>
     </section>

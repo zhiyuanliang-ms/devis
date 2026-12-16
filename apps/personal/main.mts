@@ -27,6 +27,7 @@ function show() {
 async function open() {
     desk = await startDesk({
         data,
+        planWorkspace: process.argv.find(arg => arg.startsWith("--plan-workspace="))?.slice("--plan-workspace=".length),
         version: app.isPackaged ? app.getVersion() : "Local build",
         copilotHome: process.env.COPILOT_HOME || join(homedir(), ".copilot"),
         async chooseWorkspace() {
@@ -54,6 +55,7 @@ async function open() {
         webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     window.removeMenu();
+    window.on("focus", () => desk?.activate());
     window.webContents.setWindowOpenHandler(({ url }) => {
         const target = new URL(url);
         if ((target.protocol === "https:" && !target.username && !target.password) || /^ghapp:\/\/sessions\/[a-z0-9_-]+$/i.test(url)) {

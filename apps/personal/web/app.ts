@@ -1,6 +1,6 @@
-import type { Command, Settings, Snapshot, Task } from "../contracts.js";
+import type { Command, DevisReply, Settings, Snapshot, Task } from "../contracts.js";
 import { attention, button, external, h, icon, inbox, projectOf, projects, today, tool } from "./view.js";
-import { cardDetails, library, planEditor, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
+import { askEditor, cardDetails, library, planEditor, planPreview, preferences, projectEditor, sheet, taskEditor } from "./dialogs.js";
 
 const page = document.querySelector<HTMLElement>("#page")!;
 const tools = document.querySelector<HTMLElement>("#tools")!;
@@ -87,17 +87,58 @@ async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promi
   return response;
 }
 
-async function answer(path: "ask" | "summary", body: object) {
+async function summary(body: object) {
   const target = modal.querySelector<HTMLElement>("#answer")!;
   if (assistant && !assistant.signal.aborted) return;
   const request = assistant = new AbortController();
-  target.textContent = path === "ask" ? "Reading your plan…" : "Summarizing…";
+  target.textContent = "Summarizing…";
   try {
-    const response = await post<{ answer: string }>(path, body, request.signal);
+    const response = await post<{ answer: string }>("summary", body, request.signal);
     target.textContent = response.answer;
   } catch (error) {
     if (!request.signal.aborted) target.textContent = (error as Error).message;
   } finally {
+    if (assistant === request) assistant = undefined;
+  }
+}
+
+async function ask(form: HTMLFormElement) {
+  if (assistant && !assistant.signal.aborted) return;
+  const field = form.querySelector<HTMLTextAreaElement>("[name=question]")!;
+  const question = field.value.trim();
+  if (!question) return;
+  const request = assistant = new AbortController();
+  const conversation = form.querySelector<HTMLElement>("#conversation")!;
+  const history = [...conversation.querySelectorAll("[data-replied]")].slice(-3).map(item => ({
+    request: item.querySelector(".request")!.textContent, reply: item.querySelector(".answer")!.textContent,
+  }));
+  const proposal = form.querySelector<HTMLElement>("#proposal")!;
+  const token = proposal.querySelector<HTMLButtonElement>("[data-action=apply-plan]")?.dataset.id;
+  const send = form.querySelector<HTMLButtonElement>("footer .primary")!;
+  const turn = document.createElement("div");
+  turn.innerHTML = `<p class="request">${h(question)}</p><p class="answer">Thinking…</p>`;
+  const reply = turn.querySelector<HTMLElement>(".answer")!;
+  conversation.append(turn);
+  proposal.inert = send.disabled = true;
+  field.value = "";
+  field.placeholder = "Refine the draft or ask another question…";
+  field.focus();
+  reply.scrollIntoView({ block: "nearest" });
+  try {
+    const result = await post<DevisReply>("ask", { question, token, history }, request.signal);
+    reply.textContent = result.answer;
+    turn.dataset.replied = "";
+    if (result.plan) proposal.innerHTML = planPreview(result.plan);
+    (result.plan ? proposal : reply).scrollIntoView({ block: "nearest" });
+  } catch (error) {
+    if (!request.signal.aborted) {
+      reply.textContent = (error as Error).message;
+      reply.classList.add("danger");
+      if (!field.value) field.value = question;
+      reply.scrollIntoView({ block: "nearest" });
+    }
+  } finally {
+    proposal.inert = send.disabled = false;
     if (assistant === request) assistant = undefined;
   }
 }
@@ -182,12 +223,26 @@ async function click(action: string, id: string) {
     case "disconnect": {
       accept(await post<Snapshot>("workspace", { remove: action === "disconnect" }));
       const root = modal.querySelector("#folder-name");
-      if (root) root.textContent = data.workspace || "No workspace selected.";
-      else show(library(data));
+      if (root) {
+        root.textContent = data.workspace || "No workspace selected.";
+        modal.querySelector<HTMLInputElement>("[name=autoPlan]")!.checked = data.settings.autoPlan;
+      } else show(library(data));
       return;
     }
     case "document": return void await post("document", { id });
     case "plan": return show(planEditor(data));
+    case "retry-plan":
+      accept(await post<Snapshot>("plan/retry", {}));
+      return;
+    case "apply-plan":
+      accept(await post<Snapshot>("plan/apply", { token: id }));
+      modal.close();
+      location.hash = "today";
+      return feedback("Plan updated");
+    case "discard-plan":
+      modal.querySelector("#proposal")!.replaceChildren();
+      modal.querySelector<HTMLTextAreaElement>("[name=question]")!.focus();
+      return;
     case "new": return show(taskEditor(data, freshTask("", id === "today", id === "backlog")));
     case "task": if (task) return show(taskEditor(data, task)); break;
     case "project": return show(projectEditor(data, projectOf(data, id)));
@@ -208,7 +263,7 @@ async function click(action: string, id: string) {
       await change({ kind: "session-link", id, link });
       return feedback(link ? "Session linked" : "Session link removed");
     }
-    case "summary": return void answer("summary", { id, version: modal.querySelector<HTMLElement>("#answer")!.dataset.version });
+    case "summary": return void summary({ id, version: modal.querySelector<HTMLElement>("#answer")!.dataset.version });
     case "take":
     case "backlog": {
       const first = card?.parts.find(p => p.source === "PR") ?? card?.parts[0];
@@ -246,10 +301,11 @@ async function click(action: string, id: string) {
     }
     case "delete": return show(sheet("Delete task?", `<p>${h(task?.title ?? "")}</p><small>Linked messages and projects stay in Devis.</small>${button("remove", "Delete task", id, "outline danger")}${button("task", "Cancel", id, "text")}`));
     case "remove": return change({ kind: "remove", id });
-    case "ask": return show(sheet("Ask Devis", `
-      <label>Question<textarea name="question" maxlength="1200" rows="3" required autofocus placeholder="What needs a decision before my next meeting?"></textarea></label>
-      <small>Sends your question, task and project titles, schedule and recent non-muted updates to Copilot. Read only. No local documents or tools.</small>
-      <p class="answer" id="answer" role="status"></p>`, "ask", "Ask Copilot"));
+    case "ask":
+    case "plan-chat":
+      show(askEditor(data, action === "plan-chat"));
+      modal.querySelector<HTMLTextAreaElement>("[name=question]")!.select();
+      return;
   }
   throw new Error("This item has changed. Refresh and try again.");
 }
@@ -290,6 +346,7 @@ async function submit(form: HTMLFormElement) {
       return feedback("Plan saved");
     case "settings": {
       const next: Settings = {
+        autoPlan: fields.has("autoPlan"),
         orgs: get("orgs").split(/[\s,]+/).filter(Boolean), teams: fields.has("teams"), mail: fields.has("mail"),
         calendar: fields.has("calendar"), s360: fields.has("s360"), summaries: fields.has("summaries"),
         hooks: fields.has("hooks"), excerpts: fields.has("excerpts"), sound: fields.has("sound"),
@@ -298,7 +355,7 @@ async function submit(form: HTMLFormElement) {
       modal.close();
       return feedback("Settings saved");
     }
-    case "ask": return void answer("ask", { question: get("question") });
+    case "ask": return void ask(form);
   }
 }
 
@@ -312,6 +369,11 @@ function updateFields() {
   }
   const hook = modal.querySelector<HTMLInputElement>("[name=hooks]");
   if (hook) modal.querySelector<HTMLInputElement>("[name=excerpts]")!.disabled = !hook.checked;
+  const auto = modal.querySelector<HTMLInputElement>("[name=autoPlan]");
+  if (auto) {
+    auto.disabled = !data.workspace;
+    if (auto.disabled) auto.checked = false;
+  }
 }
 
 async function perform(run: () => Promise<void>) {
@@ -339,6 +401,12 @@ document.addEventListener("click", event => {
   else if (action) void perform(() => click(action, id ?? ""));
 });
 modal.addEventListener("close", () => assistant?.abort());
+modal.addEventListener("keydown", event => {
+  const field = event.target;
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing || !(field instanceof HTMLTextAreaElement) || field.name !== "question") return;
+  event.preventDefault();
+  field.form?.requestSubmit();
+});
 modal.addEventListener("change", event => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement)) return;

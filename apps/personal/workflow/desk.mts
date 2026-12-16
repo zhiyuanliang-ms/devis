@@ -4,13 +4,14 @@ import { join } from "node:path";
 import type { Desk, Notice, Settings, Task } from "../contracts.js";
 
 export interface State extends Desk {
+    dismissedSteps?: string[];
     cursors: { teams: Record<string, string>; inbox: string | null; sent: string | null; mailIds: Record<string, number> };
 }
 
 export const defaults = (): State => ({
     tasks: [], projects: [], agenda: [], cards: [], planDate: "", focus: false, workspace: "", health: {},
     settings: {
-        orgs: [], teams: false, mail: false, calendar: false, s360: false,
+        orgs: [], autoPlan: false, teams: false, mail: false, calendar: false, s360: false,
         sound: false, summaries: false, hooks: false, excerpts: false,
     },
     cursors: { teams: {}, inbox: null, sent: null, mailIds: {} },
@@ -34,6 +35,7 @@ export class Store {
             throw new Error(`Cannot read ${this.path}. Your file has not been changed.`);
         }
         this.data = saved.data;
+        this.data.settings.autoPlan ??= false;
     }
 
     // Apply each completed read to the latest state, never to a snapshot from before an await.
@@ -94,7 +96,7 @@ export function settings(input: unknown): Settings {
     });
     const hooks = flag(fields.hooks);
     return {
-        orgs: [...new Set(orgs)], teams: flag(fields.teams), mail: flag(fields.mail), calendar: flag(fields.calendar),
+        orgs: [...new Set(orgs)], autoPlan: flag(fields.autoPlan), teams: flag(fields.teams), mail: flag(fields.mail), calendar: flag(fields.calendar),
         s360: flag(fields.s360), summaries: flag(fields.summaries), sound: flag(fields.sound),
         hooks, excerpts: hooks && flag(fields.excerpts),
     };
@@ -116,6 +118,7 @@ function attach(state: State, task: Task, id: unknown): void {
 
 function plan(task: Task, planned: boolean, now: number): void {
     if (task.status === "done") throw new Invalid("Reopen the task first.");
+    delete task.autoPlanned;
     task.planned = planned;
     if (planned && task.status === "backlog") task.status = "active";
     task.changed = now;
@@ -141,15 +144,20 @@ export function command(state: State, input: unknown, folders: readonly string[]
             };
             if (task.planned && task.status === "backlog") task.status = "active";
             if (b.card) attach(state, task, b.card);
-            if (old) Object.assign(old, task);
-            else state.tasks.push(task);
+            if (old?.planned || task.planned) state.planDate = localDay(now);
+            if (old) {
+                Object.assign(old, task);
+                delete old.autoPlanned;
+            } else state.tasks.push(task);
             return;
         }
         case "toggle": {
             const task = find(state.tasks, b.id);
+            if (task.planned || b.field === "planned") state.planDate = localDay(now);
             if (b.field === "planned") plan(task, !task.planned, now);
             else if (b.field === "done") {
                 task.status = task.status === "done" ? "active" : "done";
+                delete task.autoPlanned;
                 task.planned = false;
                 task.waitingFor = task.followUp = "";
                 task.changed = now;
@@ -176,13 +184,19 @@ export function command(state: State, input: unknown, folders: readonly string[]
             const task = find(state.tasks, b.id);
             const before = find(state.tasks, b.before);
             if (task === before || task.priority !== before.priority) throw new Invalid("Move within the same priority.");
+            if (task.planned) state.planDate = localDay(now);
+            delete task.autoPlanned;
             state.tasks.splice(state.tasks.indexOf(task), 1);
             state.tasks.splice(state.tasks.indexOf(before), 0, task);
             return;
         }
-        case "remove":
-            state.tasks.splice(state.tasks.indexOf(find(state.tasks, b.id)), 1);
+        case "remove": {
+            const task = find(state.tasks, b.id);
+            if (task.planned) state.planDate = localDay(now);
+            if (task.knowledgeKey) (state.dismissedSteps ??= []).push(task.knowledgeKey);
+            state.tasks.splice(state.tasks.indexOf(task), 1);
             return;
+        }
         case "project": {
             const p = object(b.project);
             const old = p.id === "" ? null : find(state.projects, p.id);
@@ -218,6 +232,7 @@ export function command(state: State, input: unknown, folders: readonly string[]
             const chosen = new Set(b.ids.map(id => find(state.tasks, id)));
             for (const task of state.tasks) {
                 if (chosen.has(task) !== task.planned) plan(task, chosen.has(task), now);
+                delete task.autoPlanned;
             }
             state.planDate = localDay(now);
             return;

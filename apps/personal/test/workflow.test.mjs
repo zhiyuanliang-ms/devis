@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import electron from "electron";
 import { applyReading, personalRelease, startDesk } from "../../../out/personal/apps/personal/host.mjs";
-import { command, defaults, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
+import { command, defaults, localDay, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
 import { collectTurns, configureHooks } from "../../../out/personal/apps/personal/workflow/sessions.mjs";
 import { latestAnswer, replyForSummary, toTurn } from "../../../out/personal/apps/personal/workflow/session-hook.mjs";
 import { fromChats, fromMail, triage } from "../../../out/personal/apps/personal/workflow/sources.mjs";
-import { readLibrary } from "../../../out/personal/apps/personal/workflow/context.mjs";
+import { contextFrom, readLibrary } from "../../../out/personal/apps/personal/workflow/context.mjs";
+import { Planner } from "../../../out/personal/apps/personal/workflow/planner.mjs";
 
 function scratch(t) {
     const root = mkdtempSync(join(tmpdir(), "devis-planner-"));
@@ -23,6 +24,163 @@ const task = { id: "", title: "Decide rollout", notes: "", priority: "high", sta
     project: "", due: "", waitingFor: "", followUp: "" };
 const request = { id: "pr:demo:1", group: "pr:demo:1", source: "PR", version: "first", level: "action",
     title: "Check scope", detail: "Review", at: Date.now(), url: "" };
+
+const notes = [contextFrom("search", `# Search
+## Goal
+Improve indexing
+## Progress
+- Design shared with teammate@example.org at https://example.org/draft
+## Next steps
+- [x] Already shipped
+- [ ] Review the migration
+2. Update the client
+## Decisions
+- Private decision, not an action
+`, Date.now())];
+
+test("automatic plans use Knowledge once a day and remember edits and deletions across restarts", async t => {
+    const root = scratch(t);
+    const store = new Store(root);
+    let calls = 0;
+    const model = async prompt => {
+        calls++;
+        assert.doesNotMatch(prompt, /Already shipped|Private decision|Private notice|example\.org/);
+        const { candidates } = JSON.parse(prompt).workspace[0];
+        assert.deepEqual(candidates.map(c => c.source), ["Review the migration", "Update the client"]);
+        return JSON.stringify({ answer: "Plan", plan: [{ ref: "K1", title: "Review migration" }, { ref: "K2" }] });
+    };
+    const planner = new Planner(store, () => notes, model);
+    await planner.start();
+    assert.equal(calls, 0);
+    store.change(s => {
+        s.settings.autoPlan = true;
+        receive(s, [{ ...request, detail: "Private notice" }]);
+    });
+    await Promise.all([planner.start(), planner.start()]);
+    assert.equal(planner.status.problem, "");
+    assert.equal(store.data.projects.length, 1);
+    assert.equal(store.data.projects[0].folder, "search");
+    assert.ok(store.data.tasks.every(t => t.project === store.data.projects[0].id && t.planned && t.autoPlanned));
+    const [first, second] = store.data.tasks;
+    store.change(s => {
+        command(s, { kind: "task", task: { ...first, title: "My scope" } }, []);
+        command(s, { kind: "remove", id: second.id }, []);
+    });
+    const reopened = new Store(root);
+    await new Planner(reopened, () => notes, model).start();
+    assert.equal(calls, 1);
+    reopened.change(s => {
+        s.planDate = "2020-01-01";
+        command(s, { kind: "task", task }, []);
+    });
+    let tomorrow;
+    await new Planner(reopened, () => notes, async prompt => {
+        tomorrow = JSON.parse(prompt);
+        return JSON.stringify({ answer: "Plan", plan: [{ ref: tomorrow.tasks.find(t => t.eligible).ref }] });
+    }).start();
+    assert.deepEqual(tomorrow.workspace[0].candidates, [], "renamed and deleted source steps do not respawn");
+    assert.deepEqual(reopened.data.tasks.filter(t => t.planned).map(t => t.title), ["My scope", task.title]);
+    assert.equal(reopened.data.planDate, localDay());
+});
+
+test("a late or invalid daily response cannot replace a hand-edited plan or invent work", async t => {
+    const store = new Store(scratch(t));
+    store.change(s => { s.settings.autoPlan = true; });
+    const old = structuredClone(store.data);
+    const broken = new Planner(store, () => notes, async () => JSON.stringify({
+        answer: "ok", plan: [{ ref: "K1" }, { ref: "new", title: "Invented" }],
+    }));
+    await broken.start();
+    assert.match(broken.status.problem, /Unknown task/);
+    assert.deepEqual(store.data, old);
+    const late = new Planner(store, () => notes, async () => {
+        store.change(s => command(s, { kind: "task", task: { ...task, planned: true } }, []));
+        return JSON.stringify({ answer: "ok", plan: [{ ref: "K1" }] });
+    });
+
+    await late.start();
+    assert.deepEqual(store.data.tasks.map(t => t.title), [task.title]);
+    assert.deepEqual(store.data.projects, []);
+});
+
+test("launch can enable planning for an existing workspace and rotate only yesterday's automatic picks", async t => {
+    const root = scratch(t);
+    const workspace = join(root, "workspace");
+    const dir = join(workspace, "Knowledge", "demo");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "README.md"), "# Demo\n## Next steps\n- Choose scope\n");
+    const before = new Store(root);
+    before.change(s => {
+        s.workspace = workspace;
+        delete s.settings.autoPlan;
+        for (const title of ["Manual", "Stay", "Rotate"]) {
+            command(s, { kind: "task", task: { ...task, title, planned: true } }, []);
+            if (title !== "Manual") s.tasks.at(-1).autoPlanned = true;
+        }
+        s.planDate = "2020-01-01";
+    });
+    let calls = 0;
+    const desk = await startDesk({ data: root, planWorkspace: workspace, copilotHome: join(root, "home"), version: "test" }, async prompt => {
+        calls++;
+        const data = JSON.parse(prompt);
+        return JSON.stringify({ answer: "Plan", plan: [{ ref: data.tasks.find(t => t.title === "Stay").ref }, { ref: "K1" }] });
+    });
+    t.after(() => desk.close());
+    desk.activate();
+    const saved = await (await fetch(`${desk.url}api/desk`)).json();
+    assert.equal(calls, 1);
+    assert.equal(saved.settings.autoPlan, true);
+    assert.deepEqual(saved.tasks.filter(t => t.planned).map(t => t.title), ["Manual", "Stay", "Choose scope"]);
+    assert.equal(saved.tasks.find(t => t.title === "Rotate").status, "active");
+    assert.equal(saved.tasks.find(t => t.title === "Manual").autoPlanned, undefined);
+});
+
+test("chat supports a question, preview, follow-up and atomic apply without deleting work", async t => {
+    const store = new Store(scratch(t));
+    const signal = new AbortController().signal;
+    store.change(s => {
+        receive(s, [request]);
+        command(s, { kind: "task", task: { ...task, planned: true, notes: "Keep me" }, card: request.group }, []);
+    });
+    const before = structuredClone(store.data);
+    const original = before.tasks[0];
+    const responses = [
+        { answer: "Three options", plan: null },
+        { answer: "Proposed", plan: [{ ref: "T1", title: "New title" }, { ref: "K1" }, { ref: "new", title: "Invite the team" }] },
+        { answer: "Refined", plan: [{ ref: "T3", priority: "high", due: "2027-01-02" }, { ref: "T1", priority: "low" }] },
+    ];
+    const planner = new Planner(store, () => notes, async () => JSON.stringify(responses.shift()));
+    assert.deepEqual(await planner.ask("What is left?", undefined, signal), { answer: "Three options" });
+    const first = await planner.ask("Update titles and add two tasks", undefined, signal);
+    assert.deepEqual(first.plan.items.map(i => i.title), ["New title", "Review the migration", "Invite the team"]);
+    const second = await planner.ask("Drop the migration, invite first", first.plan.token, signal);
+    assert.deepEqual(store.data, before);
+    assert.throws(() => planner.apply(first.plan.token), /out of date/);
+    store.change(s => receive(s, [{ ...request, version: "updated" }]));
+    planner.apply(second.plan.token);
+    assert.deepEqual(store.data.tasks.map(t => t.title), ["Invite the team", "New title"]);
+    assert.equal(store.data.tasks[0].due, "2027-01-02");
+    assert.equal(store.data.tasks[1].id, original.id);
+    assert.equal(store.data.tasks[1].notes, original.notes);
+    assert.deepEqual(store.data.tasks[1].links, original.links);
+    assert.equal(store.data.projects.length, 0, "an abandoned draft leaves no project");
+    assert.equal(store.data.cards[0].parts[0].version, "updated");
+    assert.throws(() => planner.apply(second.plan.token), /out of date/);
+});
+
+test("removing a task from today is not deletion, and stale chat drafts cannot overwrite edits", async t => {
+    const store = new Store(scratch(t));
+    store.change(s => command(s, { kind: "task", task: { ...task, planned: true } }, []));
+    const planner = new Planner(store, () => notes, async () => JSON.stringify({ answer: "Cleared", plan: [] }));
+    const propose = () => planner.ask("Clear today", undefined, new AbortController().signal);
+    const first = await propose();
+    store.change(s => command(s, { kind: "task", task: { ...s.tasks[0], title: "Changed" } }, []));
+    assert.throws(() => planner.apply(first.plan.token), /out of date/);
+    const second = await propose();
+    assert.deepEqual(second.plan.removed, ["Changed"]);
+    planner.apply(second.plan.token);
+    assert.deepEqual(store.data.tasks.map(t => [t.title, t.planned, t.status]), [["Changed", false, "active"]]);
+});
 
 test("one request across multiple sources, explicit planning, and no automatic completion", t => {
     const root = scratch(t);

@@ -1,4 +1,4 @@
-import type { Card, Project, Snapshot, Task } from "../contracts.js";
+import type { Card, PlanPreview, Project, Snapshot, Task } from "../contracts.js";
 import { ago, button, external, h, level, pending, prettyDate, priorityOrder, tool } from "./view.js";
 
 export function sheet(title: string, content: string, form = "", submit = "", left = ""): string {
@@ -68,6 +68,29 @@ export function planEditor(s: Snapshot): string {
     `, "plan", "Set my plan");
 }
 
+export function askEditor(s: Snapshot, planning: boolean): string {
+  const example = planning ? "Plan my day around my most important next steps." : "";
+  return sheet("Ask Devis", `
+    <div id="conversation" role="log"></div>
+    <div id="proposal"></div>
+    <label>Ask a question or change today's plan
+      <textarea name="question" maxlength="1200" rows="3" required autofocus placeholder="Put the review first and take the last task off today.">${example}</textarea>
+    </label>
+    <small>Enter to send · Shift+Enter for a new line · Win+H to dictate</small>
+    <small>Copilot sees your request, open task titles, schedule and recent updates${s.workspace ? ", plus short Knowledge excerpts" : ""}. Review changes before applying them.</small>`,
+    "ask", "Send");
+}
+
+export function planPreview(plan: PlanPreview): string {
+  const rows = plan.items.map(item => {
+    const meta = [item.project, `${item.priority} priority`, item.due && `Due ${prettyDate(item.due)}`].filter(Boolean);
+    return `<li>${item.previous ? `<del>${h(item.previous)}</del> ` : ""}${h(item.title)}<small>${h(meta.join(" · "))}</small></li>`;
+  });
+  return `<h3>Proposed plan</h3>${rows.length ? `<ol>${rows.join("")}</ol>` : "<p>No tasks scheduled for today.</p>"}
+    ${plan.removed.length ? `<small>Off today's plan, not deleted:</small><ul>${plan.removed.map(t => `<li>${h(t)}</li>`).join("")}</ul>` : ""}
+    <div class="actions">${button("apply-plan", "Apply to Today", plan.token, "primary", "check")}${button("discard-plan", "Discard", "", "text")}</div>`;
+}
+
 export function cardDetails(s: Snapshot, card: Card): string {
   const linked = s.tasks.find(t => t.links.includes(card.id));
   const tasks = s.tasks.filter(t => t.status !== "done");
@@ -133,6 +156,7 @@ export function preferences(s: Snapshot): string {
     <h3>Local workspace</h3>
     <small id="folder-name">${h(s.workspace || "Link Knowledge, NoobsGuide and ProjectContext. Read only.")}</small>
     <div class="actions">${button("choose", "Choose folder", "", "outline", "page")}${button("disconnect", "Disconnect", "", "text")}</div>
+    ${check("autoPlan", "Plan my day automatically", c.autoPlan, "On first open each day, send short Knowledge excerpts, open tasks and calendar times to Copilot. Keep my own picks and fill up to three spots. Devis may replace its previous picks, never delete tasks.")}
     <h3>Last sync</h3>
     ${Object.entries(s.health).map(([name, status]) => `<div class="sync-info"><strong>${h(name)}</strong><small>${h(status.problem || ago(status.at))}</small></div>`).join("") || "<small>No sources have reported yet.</small>"}
     <hr><small>Closing the window keeps the planner in the system tray. Use Quit to stop it.</small>

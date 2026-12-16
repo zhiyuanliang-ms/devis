@@ -20,8 +20,10 @@ export function contextFrom(folder: string, markdown: string, updated: number): 
         const header = line.match(/^##\s+(.+)/);
         if (header) section = header[1].trim().toLowerCase();
         else if (/^### /.test(line)) section = "";
-        else if (section && (section === "goal" || /^[-*] /.test(line))) {
-            const sentence = plain(line.replace(/^[-*] /, ""));
+        else if (section && (section === "goal" || /^(?:[-*]|\d+[.)])\s+/.test(line))) {
+            const content = line.replace(/^(?:[-*]|\d+[.)])\s+/, "");
+            if (section === "next steps" && /^\[x\]/i.test(content)) continue;
+            const sentence = plain(content.replace(/^\[ \]\s*/, ""));
             if (!sentence) continue;
             const items = fields.get(section) ?? [];
             items.push(sentence);

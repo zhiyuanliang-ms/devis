@@ -95,6 +95,11 @@ section + section { margin-top: 24px }
 .section-head h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .55px; overflow-wrap: anywhere }
 .count { color: #f8f8f8; background: #616161 }
 .section-head :is(button, a) { margin-left: auto; font-size: 12px }
+.planning { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--muted); overflow-wrap: anywhere }
+.planning svg, .auto-pick { color: var(--link) }
+.auto-pick { display: flex }
+.planning.warning { color: var(--gold) }
+.planning button { margin-left: auto }
 .empty { font-size: 13px; padding: 14px 0; line-height: 1.6 }
 .row, .quick, .signal { display: flex; align-items: center; gap: 10px; min-width: 0 }
 .row { min-height: 45px; border-bottom: 1px solid var(--line); padding: 7px 8px }
@@ -179,6 +184,15 @@ dialog[open], dialog form, .sheet-body { display: flex; flex-direction: column; 
 .sheet-body .warning { padding: 8px; border-left: 2px solid var(--gold) }
 .sheet-body article { display: grid; gap: 5px; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
 .sheet-body .answer { white-space: pre-wrap; line-height: 1.65 }
+#conversation:empty, #proposal:empty { display: none }
+#conversation .request { white-space: pre-wrap; margin: 10px 0 6px; padding: 7px 10px; background: var(--field); border-radius: 4px }
+#conversation > :first-child .request { margin-top: 0 }
+#proposal:not(:empty) { padding: 12px; background: var(--panel); border-left: 2px solid var(--accent) }
+#proposal :is(ol, ul) { margin: 8px 0 12px; padding-left: 24px }
+#proposal li + li, #proposal .actions { margin-top: 7px }
+#proposal del { color: var(--muted) }
+#proposal[inert], button:disabled { opacity: .6 }
+button:disabled { cursor: wait }
 footer { border-top: 1px solid var(--border) }
 footer span { flex: 1 }
 label { display: block; font-weight: 550 }

@@ -17,6 +17,8 @@ export interface Task {
     followUp: string;
     links: string[];
     changed: number;
+    knowledgeKey?: string;
+    autoPlanned?: boolean;
 }
 
 export interface Project {
@@ -75,6 +77,7 @@ export interface Appointment {
 
 export interface Settings {
     orgs: string[];
+    autoPlan: boolean;
     teams: boolean;
     mail: boolean;
     calendar: boolean;
@@ -113,10 +116,22 @@ export interface Snapshot extends Desk {
     hasProjectContext: boolean;
     agency: boolean;
     version: string;
+    planning: { running: boolean; problem: string };
+}
+
+export interface PlanPreview {
+    token: string;
+    items: { title: string; project: string; priority: Priority; due: string; previous?: string }[];
+    removed: string[];
+}
+
+export interface DevisReply {
+    answer: string;
+    plan?: PlanPreview;
 }
 
 export type Command =
-    | { kind: "task"; task: Omit<Task, "changed" | "links">; card?: string }
+    | { kind: "task"; task: Omit<Task, "changed" | "links" | "knowledgeKey" | "autoPlanned">; card?: string }
     | { kind: "link"; id: string; card: string; remove?: boolean }
     | { kind: "session-link"; id: string; link: string }
     | { kind: "toggle"; id: string; field: "done" | "planned" }

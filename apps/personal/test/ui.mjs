@@ -51,8 +51,19 @@ let browser;
 async function testUI() {
     // A light OS preference must not switch the planner or its native form controls to light.
     nativeTheme.themeSource = "light";
-    const start = folder => startDesk({ data: folder, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => null,
-        openDocument: async () => {}, notify: () => assert.fail("Unexpected live notification") });
+    const workspace = join(root, "workspace");
+    const project = join(workspace, "Knowledge", "search");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, "README.md"), "# Search refresh\n## Next steps\n- Review the index migration\n");
+    const start = folder => startDesk({ data: folder, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => workspace,
+        openDocument: async () => {}, notify: () => assert.fail("Unexpected live notification") }, async prompt => {
+        const input = JSON.parse(prompt);
+        if (!input.request) return JSON.stringify({ answer: "Plan", plan: [{ ref: input.workspace[0].candidates[0].ref }] });
+        return JSON.stringify({
+            answer: "Start with the preview date, then review the index migration.",
+            plan: [{ ref: "new", title: "Agree on the preview date", priority: "high" }, { ref: input.data.tasks[0].ref }],
+        });
+    });
     desk = await start(data);
     browser = new BrowserWindow({ width: 1180, height: 870, useContentSize: true, show: false,
         titleBarStyle: "hidden", titleBarOverlay: { height: 35 },
@@ -142,6 +153,31 @@ async function testUI() {
     await screenshot("first-run");
     await click("aside [data-action=library]");
     await until("document.querySelector('dialog[open] [data-action=choose]')");
+    await click("dialog [data-action=choose]");
+    await until("document.querySelector('dialog [data-action=import]')");
+    await click("[data-action=close]");
+    await click("#tools [data-action=settings]");
+    await run("document.querySelector('input[name=autoPlan]').click(); document.querySelector('dialog form').requestSubmit()");
+    await until("document.querySelector('.auto-pick') && document.querySelector('.task').innerText.includes('Review the index migration')");
+    await click("[data-action=plan-chat]");
+    await run(`const question = document.querySelector('[name=question]');
+        question.value = 'Put agreeing on the preview date first';
+        question.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));`);
+    await until("document.querySelector('#proposal [data-action=apply-plan]')");
+    assert.equal(await run("document.querySelectorAll('.task').length"), 1, "the draft hasn't changed today");
+    await screenshot("adjust-plan");
+    await click("[data-action=apply-plan]");
+    await until("!document.querySelector('dialog[open]') && document.querySelectorAll('.task').length === 2");
+    assert.match(await run("document.querySelector('.task strong').textContent"), /Agree on the preview date/);
+    await click(".task [data-action=planned]");
+    await until("document.querySelectorAll('.task').length === 1");
+    await click(".task [data-action=task]");
+    await click("[data-action=delete]");
+    await click("[data-action=remove]");
+    await until("!document.querySelector('.task')");
+    await browser.loadURL(desk.url);
+    await until("document.querySelector('#quick')");
+    assert.equal(await run("document.querySelectorAll('.task').length"), 0, "manual changes stick after reload");
     process.stdout.write("Personal Electron workflow passed\n");
 }
 
