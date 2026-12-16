@@ -1,0 +1,91 @@
+import { app, BrowserWindow, dialog, Menu, Notification, shell, Tray } from "electron";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { startDesk } from "./host.mjs";
+
+const name = "Devis Personal";
+const icon = join(import.meta.dirname, "icon.ico");
+const data = join(app.getPath("appData"), name);
+app.setName(name);
+app.setAppUserModelId("Devis.Personal.Desktop");
+app.setPath("userData", data);
+process.env.ADO_PR_OPS_WORK_DIR = join(data, "sdk");
+process.env.ADO_PR_OPS_NO_SHARED_PLAYWRIGHT = "1";
+
+let window: BrowserWindow | undefined;
+let tray: Tray | undefined;
+let desk: Awaited<ReturnType<typeof startDesk>> | undefined;
+let quitting = false;
+
+function show() {
+    if (window?.isMinimized()) window.restore();
+    window?.show();
+    window?.focus();
+}
+
+async function open() {
+    desk = await startDesk({
+        data,
+        version: app.isPackaged ? app.getVersion() : "Local build",
+        copilotHome: process.env.COPILOT_HOME || join(homedir(), ".copilot"),
+        async chooseWorkspace() {
+            const pick = await dialog.showOpenDialog({
+                title: "Choose the folder containing Knowledge and NoobsGuide", properties: ["openDirectory"],
+            });
+            return pick.canceled ? null : pick.filePaths[0] ?? null;
+        },
+        async openDocument(path) {
+            const error = await shell.openPath(path);
+            if (error) throw new Error(error);
+        },
+        notify(item, sound) {
+            if (!Notification.isSupported() || (!sound && item.session === "ready")) return;
+            const notification = new Notification({ title: item.title, body: item.session === "ready" ? "Copilot has a new reply." : "Needs your attention.", silent: !sound, icon });
+            notification.on("click", show);
+            notification.show();
+        },
+    });
+    window = new BrowserWindow({
+        width: 1210, height: 840, minWidth: 740, minHeight: 520, show: false, title: name, icon,
+        backgroundColor: "#f8f9f6", autoHideMenuBar: true,
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    window.removeMenu();
+    window.webContents.setWindowOpenHandler(({ url }) => {
+        const target = new URL(url);
+        if ((target.protocol === "https:" && !target.username && !target.password) || /^ghapp:\/\/sessions\/[a-z0-9_-]+$/i.test(url)) {
+            void shell.openExternal(url).catch(error => dialog.showErrorBox(name, error.message));
+        }
+        return { action: "deny" };
+    });
+    window.webContents.on("will-navigate", event => event.preventDefault());
+    window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    window.on("close", event => {
+        if (quitting) return;
+        event.preventDefault();
+        window?.hide();
+    });
+    tray = new Tray(icon);
+    tray.setToolTip(name);
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: "Open Devis Personal", click: show }, { type: "separator" }, { role: "quit" }]));
+    tray.on("click", show);
+    await window.loadURL(desk.url);
+    show();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+    app.on("second-instance", show);
+    app.on("activate", show);
+    app.on("before-quit", event => {
+        if (quitting || !desk) return;
+        event.preventDefault();
+        quitting = true;
+        tray?.destroy();
+        void desk.close().finally(() => app.quit());
+    });
+    void app.whenReady().then(open).catch(error => {
+        dialog.showErrorBox(name, error.message);
+        app.quit();
+    });
+}

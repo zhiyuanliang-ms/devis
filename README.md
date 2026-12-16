@@ -1,5 +1,23 @@
 # Devis
 
+## Personal edition
+
+This fork's `personal` branch builds **Devis Personal** separately from the original app. Run `npm ci` once, then `npm run personal`, or build the Windows installer with `npm run installer:personal`. The installer is under `out\personal-installer`. The commands in **Install** below install the original app, not this edition.
+
+Use **Plan today** to choose what to move forward. The plan carries over until you edit it. **Projects** holds ongoing work, backlog and completed tasks. **Inbox** groups requests, updates, sessions and miscellaneous items. Link multiple updates to a task; no reply, merge or session event completes it for you. **Focus** silences alerts. Closing the window keeps monitoring in the tray; Quit stops it.
+
+In **Settings**, choose sources individually. Nothing is connected by default.
+
+- Enter Azure DevOps organization names for assigned and authored PRs (`az login`). Teams, Outlook, calendar and S360 use your local Agency MCP servers. The planner doesn't run reviews, workers or pipelines.
+- Connect a local folder with `Knowledge\<project>\README.md`, `NoobsGuide` and/or `ProjectContext`. Track projects through **Projects → Workspace notes**. Notes are read only.
+- **Follow Copilot activity** installs `devis-personal.json` under your Copilot user hooks directory. Start a new local session with a [compatible Copilot harness](https://code.visualstudio.com/docs/agent-customization/hooks). Hook availability depends on the client and policy. `agentStop` means a turn ended, not task completion. Turn this setting off before uninstalling.
+- Reply previews are optional and local. For a matching local `events.jsonl`, **TL;DR with Copilot** sends the current reply only when clicked. Paste a desktop session link to jump back; the app's session ID can differ from the runtime ID.
+- Message summarization and **Ask Devis** use your signed-in Copilot with tools disabled. Automatic summarization sends new message excerpts only when enabled. Keep your planner data private; it is stored in `%APPDATA%\Devis Personal`, not the repository.
+
+`npm run check:personal` runs offline workflow and Electron tests. PRs targeting `personal` build an installer artifact. Pushes to `personal` publish a separate [fork prerelease](https://github.com/zhiyuanliang-ms/devis/releases) tagged `personal-v…`. **Settings → Check for updates** finds only personal installers. Installation is manual.
+
+## Original edition
+
 Devis is a desktop app for reviewing Azure DevOps pull requests with GitHub Copilot, with a Workspace where a lead agent and its workers take on domains.
 
 ## Install

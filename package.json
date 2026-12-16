@@ -7,6 +7,10 @@
   "main": "main.mjs",
   "scripts": {
     "build:core": "tsc -p tsconfig.core.json",
+    "build:personal": "tsc -p apps/personal/tsconfig.json && tsc -p apps/personal/tsconfig.web.json && node apps/personal/assets.mjs",
+    "personal": "npm run build:personal && electron out/personal/apps/personal/main.mjs",
+    "check:personal": "npm run build:personal && node --test apps/personal/test/workflow.test.mjs",
+    "installer:personal": "npm run build:personal && electron-builder --config apps/personal/installer.json --win nsis --x64 --publish never",
     "build:backend": "tsc -p tsconfig.backend.json",
     "build:web": "tsc -p tsconfig.web.json",
     "build": "npm run build:backend && npm run build:web",

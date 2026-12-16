@@ -1,0 +1,129 @@
+export type Status = "backlog" | "active" | "waiting" | "done";
+export type Priority = "high" | "normal" | "low";
+export type Level = "urgent" | "action" | "update" | "misc";
+export type Source = "PR" | "Teams" | "Mail" | "Meeting" | "S360" | "Copilot";
+export type SessionState = "working" | "input" | "ready" | "failed" | "stopped";
+
+export interface Task {
+    id: string;
+    title: string;
+    project: string;
+    notes: string;
+    priority: Priority;
+    status: Status;
+    planned: boolean;
+    due: string;
+    waitingFor: string;
+    followUp: string;
+    links: string[];
+    changed: number;
+}
+
+export interface Project {
+    id: string;
+    title: string;
+    goal: string;
+    folder: string;
+    visited: number;
+}
+
+export interface Context {
+    folder: string;
+    title: string;
+    goal: string;
+    progress: string[];
+    decisions: string[];
+    next: string[];
+    questions: string[];
+    updated: number;
+}
+
+export interface Notice {
+    id: string;
+    group: string;
+    source: Source;
+    version: string;
+    at: number;
+    title: string;
+    detail: string;
+    url: string;
+    level: Level;
+    session?: SessionState;
+    resolved?: boolean;
+    prUrl?: string;
+}
+
+export interface Card {
+    id: string;
+    parts: Notice[];
+    changed: number;
+    dismissed: boolean;
+    later: string;
+    quiet: boolean;
+    watch: boolean;
+    sessionLink?: string;
+}
+
+export interface Appointment {
+    id: string;
+    start: string;
+    end: string;
+    allDay: boolean;
+    subject: string;
+    url: string;
+}
+
+export interface Settings {
+    orgs: string[];
+    teams: boolean;
+    mail: boolean;
+    calendar: boolean;
+    s360: boolean;
+    summaries: boolean;
+    sound: boolean;
+    hooks: boolean;
+    excerpts: boolean;
+}
+
+export interface Health {
+    at: number;
+    lastSuccess?: number;
+    nextRead?: number;
+    problem: string;
+}
+
+export interface Desk {
+    tasks: Task[];
+    projects: Project[];
+    cards: Card[];
+    agenda: Appointment[];
+    planDate: string;
+    focus: boolean;
+    workspace: string;
+    settings: Settings;
+    health: Record<string, Health>;
+}
+
+export interface Snapshot extends Desk {
+    revision: number;
+    today: string;
+    syncing: boolean;
+    knowledge: Context[];
+    guides: string[];
+    hasProjectContext: boolean;
+    agency: boolean;
+    version: string;
+}
+
+export type Command =
+    | { kind: "task"; task: Omit<Task, "changed" | "links">; card?: string }
+    | { kind: "link"; id: string; card: string; remove?: boolean }
+    | { kind: "session-link"; id: string; link: string }
+    | { kind: "toggle"; id: string; field: "done" | "planned" }
+    | { kind: "move"; id: string; before: string }
+    | { kind: "remove"; id: string }
+    | { kind: "project"; project: Omit<Project, "visited"> }
+    | { kind: "visit"; id: string }
+    | { kind: "card"; id: string; action: "dismiss" | "restore" | "later" | "quiet" | "watch"; date?: string }
+    | { kind: "plan"; ids: string[] }
+    | { kind: "focus" };

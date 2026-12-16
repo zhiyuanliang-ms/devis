@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.backend.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "outDir": "../../out/personal",
+    "noEmitOnError": true
+  },
+  "include": ["*.mts", "workflow/*.mts", "contracts.d.ts", "../../src/core/process-guard.mts"]
+}

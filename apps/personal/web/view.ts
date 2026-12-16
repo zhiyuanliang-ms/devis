@@ -1,0 +1,227 @@
+import type { Card, Level, Snapshot, Task } from "../contracts.js";
+
+export const h = (value: string | number) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+
+const paths = {
+  plus: "M12 5v14M5 12h14",
+  ask: "m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4Z",
+  focus: "M9 4H5a1 1 0 0 0-1 1v4m11-5h4a1 1 0 0 1 1 1v4m0 6v4a1 1 0 0 1-1 1h-4m-6 0H5a1 1 0 0 1-1-1v-4m4-3a4 4 0 1 0 8 0 4 4 0 1 0-8 0Z",
+  settings: "M3 7h7m4 0h7M3 17h3m4 0h11M10 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+  sync: "M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6",
+  calendar: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18m-14 5h3",
+  clock: "M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 7v5l3 2",
+  close: "m6 6 12 12M18 6 6 18",
+  check: "m5 12 4 4L19 6",
+  open: "M8 16 19 5m-9 0h9v9",
+  next: "m9 5 7 7-7 7",
+  up: "m5 15 7-7 7 7",
+  page: "M6 3h8l5 5v13H6ZM14 3v5h5M9 12h7m-7 4h4",
+  inbox: "M3 13 6 5h12l3 8v6H3Zm0 0h5l1.5 3h5l1.5-3h5",
+  session: "M4 5h16v14H4Zm3 4 3 3-3 3m6 0h3",
+  mail: "M3 5h18v14H3Zm0 1 9 7 9-7",
+  chat: "M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z",
+  pr: "M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 0v10m0 4a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm13 0a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0-4V9a3 3 0 0 0-3-3h-4m3-3-3 3 3 3",
+  flag: "M5 21V4m0 1c5-4 9 4 15 0v9c-5 4-10-4-15 0",
+};
+
+type Glyph = keyof typeof paths;
+export const icon = (name: Glyph) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+export const button = (action: string, label: string, id = "", style = "", glyph?: Glyph) =>
+  `<button type="button" class="${style}" data-action="${action}" data-id="${h(id)}">${glyph ? icon(glyph) : ""}${h(label)}</button>`;
+export const tool = (action: string, label: string, glyph: Glyph, id = "", style = "") =>
+  `<button type="button" class="icon ${style}" data-action="${action}" data-id="${h(id)}" title="${h(label)}" aria-label="${h(label)}">${icon(glyph)}</button>`;
+export function external(url: string, title: string): string {
+  return /^https:\/\//i.test(url) ? `<a href="${h(url)}" rel="noopener noreferrer" target="_blank">${h(title)}${icon("open")}</a>` : "";
+}
+export const prettyDate = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const time = (date: string) => new Date(date).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+export function ago(at: number): string {
+  const mins = Math.floor((Date.now() - at) / 60000);
+  return mins < 1 ? "Just now" : mins < 60 ? `${mins}m ago` : mins < 1440 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / 1440)}d ago`;
+}
+export const rank = { high: 0, normal: 1, low: 2 };
+export const priorityOrder = (a: Task, b: Task) => rank[a.priority] - rank[b.priority];
+export const pending = (task: Task, today: string) => task.status === "waiting" && !!task.followUp && task.followUp <= today;
+const scores = { urgent: 0, action: 1, update: 2, misc: 3 };
+const glyphs = { PR: "pr", Copilot: "session", Teams: "chat", Mail: "mail", Meeting: "calendar", S360: "flag" } as const;
+
+export function level(c: Card): Level {
+  if (c.quiet) return "misc";
+  const settled = c.parts.find(p => p.resolved);
+  const active = settled ? c.parts.filter(p => p.at > settled.at) : c.parts;
+  if (!active.length) return "update";
+  return active.reduce<Level>((best, p) => scores[p.level] < scores[best] ? p.level : best, c.watch ? "action" : "misc");
+}
+
+export const visible = (card: Card, today: string) => !card.dismissed && card.later <= today;
+export const attention = (s: Snapshot) => s.cards.filter(c => visible(c, s.today) && scores[level(c)] <= 1)
+  .sort((a, b) => scores[level(a)] - scores[level(b)] || b.changed - a.changed);
+export const empty = (message: string) => `<p class="empty">${h(message)}</p>`;
+export const projectOf = (s: Snapshot, id: string) => s.projects.find(p => p.id === id);
+const nextDue = (t: Task) => t.status === "waiting" ? t.followUp || t.due : t.due;
+
+function taskRow(s: Snapshot, t: Task, previous?: Task): string {
+  const checked = t.status === "done";
+  const due = nextDue(t);
+  const project = projectOf(s, t.project);
+  const linked = s.cards.filter(c => t.links.includes(c.id)).sort((a, b) => b.changed - a.changed)[0];
+  const recent = linked?.parts[0];
+  const meta = [
+    project?.title, t.status === "waiting" ? `Waiting for ${t.waitingFor}` : "",
+    recent ? `${recent.source}: ${recent.detail}` : t.notes.split("\n")[0],
+  ].filter(Boolean).join(" · ");
+  return `<div class="row task ${checked ? "done" : ""}">
+    <button class="tick" data-action="done" data-id="${h(t.id)}" role="checkbox" aria-checked="${checked}" aria-label="${h(t.title)}">${checked ? icon("check") : ""}</button>
+    <button class="body" data-action="task" data-id="${h(t.id)}">
+      <strong>${t.priority === "high" && !checked ? '<span class="priority" title="High priority"></span>' : ""}${h(t.title)}</strong>
+      ${meta ? `<small>${h(meta)}</small>` : ""}
+    </button>
+    ${due && !checked ? `<span class="due ${due < s.today ? "late" : ""}">${due === s.today ? "Due today" : prettyDate(due)}</span>` : ""}
+    ${previous && previous.priority === t.priority ? tool("up", "Move up", "up", t.id, "on-hover") : ""}
+    ${checked ? "" : t.planned ? tool("planned", "Take out of today's plan", "close", t.id, "on-hover") : button("planned", "Today", t.id, "soft mini", "plus")}
+  </div>`;
+}
+
+export function taskList(s: Snapshot, tasks: Task[], blank: string): string {
+  return tasks.length ? tasks.sort(priorityOrder).map((t, i, all) => taskRow(s, t, all[i - 1])).join("") : empty(blank);
+}
+
+const statusLabel = { working: "Working", input: "Needs input", ready: "New reply", failed: "Failed", stopped: "Stopped" };
+export function cardRow(s: Snapshot, card: Card, newTurns?: Set<string>): string {
+  const item = card.parts[0];
+  const pr = card.parts.find(p => p.source === "PR");
+  const linked = s.tasks.find(t => t.links.includes(card.id));
+  const title = linked?.title ?? pr?.title ?? item.title;
+  const sources = [...new Set(card.parts.map(p => p.source))].join(" + ");
+  const status = item.session;
+  const priority = level(card);
+  const label = card.later > s.today ? `Until ${prettyDate(card.later)}` : card.dismissed ? "Filed" : status ? statusLabel[status] :
+    priority === "urgent" ? "Urgent" : ago(card.changed);
+  return `<div class="row ${priority} ${newTurns?.has(card.id) ? "arrived" : ""}">
+    <button class="body signal" data-action="card" data-id="${h(card.id)}">
+      <span class="glyph">${icon(glyphs[pr?.source ?? item.source])}</span>
+      <span class="truncate"><strong>${h(title)}</strong><small>${h(sources)} · ${h(item.detail)}</small></span>
+    </button>
+    <span class="stamp ${status || priority}">${h(label)}</span>
+    ${tool("card", "Review update", "next", card.id)}
+  </div>`;
+}
+
+function agenda(s: Snapshot): string {
+  if (!s.settings.calendar) return button("settings", "Connect calendar", "", "text", "calendar");
+  const upcoming = s.agenda.filter(e => Date.parse(e.end) > Date.now());
+  const timeline = (events: Snapshot["agenda"]) => events.map(e => {
+    const active = !e.allDay && Date.now() >= Date.parse(e.start) && Date.now() < Date.parse(e.end);
+    return `<div class="event ${active ? "current" : ""}"><time>${e.allDay ? "All day" : time(e.start)}</time>
+      <div>${external(e.url, e.subject) || h(e.subject)}${e.allDay ? "" : `<small>${active ? "Now · " : ""}Until ${time(e.end)}</small>`}</div></div>`;
+  }).join("");
+  const past = s.agenda.filter(e => !upcoming.includes(e));
+  return (upcoming.length ? timeline(upcoming) : empty(s.syncing ? "Reading your schedule…" : "Nothing else scheduled.")) +
+    (past.length ? `<details><summary>Earlier (${past.length})</summary>${timeline(past)}</details>` : "");
+}
+
+export const header = (title: string, count: number | null, action = "") =>
+  `<div class="section-head"><h2>${h(title)}</h2>${count === null ? "" : `<span class="count">${count}</span>`}${action}</div>`;
+
+export function today(s: Snapshot, arrived: Set<string>): string {
+  const mine = s.tasks.filter(t => t.planned && t.status !== "done");
+  const requests = attention(s);
+  const waiting = s.tasks.filter(t => t.status === "waiting").sort((a, b) => (a.followUp || "9999").localeCompare(b.followUp || "9999"));
+  const due = waiting.filter(t => pending(t, s.today));
+  const background = s.cards.filter(c => c.parts[0].session && visible(c, s.today) && level(c) === "update")
+    .sort((a, b) => b.changed - a.changed);
+  const planned = s.planDate === s.today;
+  const day = new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const linked = s.settings.calendar || s.settings.teams || s.settings.mail || s.settings.orgs.length || s.settings.s360 || s.settings.hooks;
+  return `<div class="headline"><div><p class="eyebrow">${h(day)}</p><h1>Today</h1></div>
+    <div class="actions">${button("plan", planned ? "Edit plan" : "Plan today", "", "outline", "calendar")}${button("new", "New task", "today", "primary", "plus")}</div>
+  </div>
+  <div class="columns"><div>
+    <section>${header("My plan", mine.length)}
+      <div class="surface">${taskList(s, mine, "Choose from your backlog or add a task. Your plan stays until you change it.")}
+        <form id="quick" class="quick">${icon("plus")}<input aria-label="Add to my plan" name="title" placeholder="Add to my plan" required maxlength="300" autocomplete="off"><kbd>Enter</kbd></form>
+      </div>
+    </section>
+    <section>${header("Needs you", requests.length + due.length, requests.length > 5 ? '<a href="#inbox">See all</a>' : "")}
+      ${due.map(t => `<div class="row"><button class="body" data-action="task" data-id="${h(t.id)}"><strong>Follow up · ${h(t.title)}</strong><small>${h(t.waitingFor)}</small></button><span class="due late">${prettyDate(t.followUp)}</span></div>`).join("")}
+      ${requests.slice(0, 5).map(c => cardRow(s, c, arrived)).join("")}
+      ${!requests.length && !due.length ? empty(linked ? "No outstanding requests here." : "Connect your sources to see requests here.") : ""}
+    </section>
+    ${background.length ? `<section>${header("Copilot activity", background.length, '<a href="#inbox/sessions">View all</a>')}
+      ${background.slice(0, 5).map(c => cardRow(s, c, arrived)).join("")}</section>` : ""}
+  </div>
+  <aside>
+    <section>${header("Schedule", null)}${agenda(s)}</section>
+    <section>${header("Waiting for", waiting.length)}
+      ${waiting.map(t => `<button class="body waiting" data-action="task" data-id="${h(t.id)}">
+        <strong>${h(t.waitingFor)}</strong><small>${h(t.title)}${t.followUp ? ` · ${prettyDate(t.followUp)}` : ""}</small></button>`).join("") || empty("No follow-ups pending.")}
+    </section>
+    ${!linked ? `<div class="connect"><strong>Bring your work together</strong><p>Choose which requests and Copilot sessions to follow. Nothing is connected by default.</p>
+      ${button("settings", "Connect sources", "", "text", "next")}</div>` : ""}
+    ${s.workspace ? button("library", "Workspace notes", "", "text", "page") : ""}
+  </aside></div>`;
+}
+
+export function inbox(s: Snapshot, tab: string, arrived: Set<string>): string {
+  const groups = [
+    ["action", "Needs you"], ["updates", "Updates"], ["sessions", "Sessions"], ["misc", "Misc"], ["later", "Later"], ["filed", "Filed"],
+  ];
+  if (!groups.some(g => g[0] === tab)) tab = "action";
+  const cards = s.cards.filter(c => {
+    if (tab === "filed") return c.dismissed;
+    if (tab === "later") return !c.dismissed && c.later > s.today;
+    if (!visible(c, s.today)) return false;
+    if (tab === "sessions") return !!c.parts[0].session;
+    if (tab === "updates") return level(c) === "update" && !c.parts[0].session;
+    return tab === "misc" ? level(c) === "misc" : scores[level(c)] <= 1;
+  }).sort((a, b) => scores[level(a)] - scores[level(b)] || b.changed - a.changed);
+  return `<div class="headline"><h1>Inbox</h1>${button("settings", "Sources", "", "outline", "settings")}</div>
+    <div class="tabs">${groups.map(([key, label]) => `<a class="${tab === key ? "selected" : ""}" href="#inbox/${key}">${label}</a>`).join("")}</div>
+    <div class="surface inbox">${cards.map(c => cardRow(s, c, arrived)).join("") || empty(tab === "sessions" && !s.settings.hooks ?
+      "Enable local Copilot hooks in Sources to follow sessions." : "Nothing here right now.")}</div>`;
+}
+
+export function projects(s: Snapshot, selected: string, filter: string, lastVisit: number): string {
+  const current = projectOf(s, selected);
+  const context = current?.folder ? s.knowledge.find(c => c.folder === current.folder) : null;
+  const list = s.tasks.filter(t => current ? t.project === current.id : selected !== "loose" || !t.project);
+  const open = list.filter(t => t.status !== "done");
+  const cards = s.cards.filter(c => list.some(t => t.links.includes(c.id))).sort((a, b) => b.changed - a.changed);
+  const changed = lastVisit ? cards.filter(c => c.changed > lastVisit) : [];
+  const filters: [string, string, Task[]][] = [
+    ["active", "Ongoing", open.filter(t => t.status !== "backlog")],
+    ["backlog", "Backlog", open.filter(t => t.status === "backlog")],
+    ["done", "Done", list.filter(t => t.status === "done")],
+  ];
+  const choice = filters.find(f => f[0] === filter) ?? filters[0];
+  const projectLink = (id: string, title: string, count: number) =>
+    `<a class="${id === selected ? "selected" : ""}" href="#projects/${id}/active"><span class="truncate">${h(title)}</span><small>${count}</small></a>`;
+  const topics = [
+    ["Next steps", context?.next], ["Open questions", context?.questions],
+    ["Progress", context?.progress], ["Decisions", context?.decisions],
+  ] as const;
+  return `<div class="headline"><h1>Projects</h1><div class="actions">${button("project", "New project", "", "outline", "plus")}${button("new", "New task", choice[0], "primary", "plus")}</div></div>
+    <div class="projects">
+      <div class="project-nav">
+        ${projectLink("all", "All work", s.tasks.filter(t => t.status !== "done").length)}
+        ${projectLink("loose", "Standalone", s.tasks.filter(t => !t.project && t.status !== "done").length)}
+        <hr>${s.projects.map(p => projectLink(p.id, p.title, s.tasks.filter(t => t.project === p.id && t.status !== "done").length)).join("")}
+        ${button("library", "Workspace notes", "", "text", "page")}
+      </div>
+      <div>
+        ${current ? `<section class="project-intro">${header(current.title, null, button("project", "Edit", current.id, "text"))}
+          <p>${h(current.goal || context?.goal || "")}</p>
+          ${lastVisit ? `<small>Last visit ${ago(lastVisit)} · ${changed.length} new linked updates${context && context.updated > lastVisit ? " · Knowledge changed" : ""}</small>` : ""}
+          ${changed.slice(0, 3).map(c => cardRow(s, c)).join("")}
+        </section>` : ""}
+        <div class="tabs">${filters.map(([id, label, tasks]) => `<a class="${id === choice[0] ? "selected" : ""}" href="#projects/${selected}/${id}">${label} <span>${tasks.length}</span></a>`).join("")}</div>
+        <section class="surface">${taskList(s, choice[2], choice[0] === "backlog" ? "Add a task to revisit later." : "No tasks in this view.")}</section>
+        ${context ? `<section>${header("Resume context", null, button("document", "Open Knowledge", `project:${context.folder}`, "text", "open"))}
+          <small>From the local README · Edited ${ago(context.updated)}</small>
+          ${topics.map(([label, points]) => points?.length ? `<details ${label === "Next steps" ? "open" : ""}><summary>${label}</summary>
+            ${points.map((point, index) => `<div class="note-line"><span>${h(point)}</span>${label === "Next steps" ? tool("step", "Make a task", "plus", String(index)) : ""}</div>`).join("")}</details>` : "").join("")}
+          </section>` : current?.folder ? empty("Knowledge unavailable. Check the workspace folder.") : ""}
+        ${current && cards.length ? `<section>${header("Linked activity", cards.length)}${cards.map(c => cardRow(s, c)).join("")}</section>` : ""}
+      </div>
+    </div>`;
+}

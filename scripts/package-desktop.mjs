@@ -36,6 +36,7 @@ await writeFile(
 );
 
 const ignore = [
+    /^\/apps($|\/)/,
     /^\/src($|\/)/,
     /^\/web\/src($|\/)/,
     /^\/web\/design-system\.html$/,

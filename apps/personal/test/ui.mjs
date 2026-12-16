@@ -1,0 +1,128 @@
+// Hidden Electron smoke test. Both the planner and the Copilot home are disposable.
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { app, BrowserWindow } from "electron";
+import { startDesk } from "../../../out/personal/apps/personal/host.mjs";
+import { command, receive, Store } from "../../../out/personal/apps/personal/workflow/desk.mjs";
+
+const root = process.env.DEVIS_UI_TEST;
+if (!root) throw new Error("Run npm run check:personal.");
+app.setPath("userData", root);
+app.disableHardwareAcceleration();
+process.env.ADO_PR_OPS_AGENCY_PATH = join(root, "no-agency");
+const now = Date.now();
+const data = join(root, "desk");
+const store = new Store(data);
+const task = (title, notes, changes = {}) => ({
+    id: "", title, notes, project: "", status: "active", priority: "normal",
+    due: "", planned: true, waitingFor: "", followUp: "", ...changes,
+});
+const notice = (id, source, title, detail, level, ago, session) => ({
+    id, group: id, source, title, detail, level, url: "", version: "v1", at: now - ago * 60000, session,
+});
+store.change(state => {
+    command(state, { kind: "project", project: { id: "", title: "Search refresh", goal: "Make updates visible sooner.", folder: "" } }, []);
+    const project = state.projects[0].id;
+    for (const item of [
+        task("Review the index migration", "Check the rollout sequence", { project, priority: "high" }),
+        task("Agree on a preview date", "Compare the two release windows"),
+        task("Publish the client package", "Check release notes and version"),
+        task("Confirm the staging window", "", { planned: false, status: "waiting", waitingFor: "Platform team", project }),
+        task("Explore the new search layout", "", { planned: false, status: "backlog" }),
+    ]) command(state, { kind: "task", task: item }, []);
+    state.settings.calendar = true;
+    state.health.Calendar = { at: now, problem: "" };
+    state.agenda = ["Design review", "Project sync", "Focus time"].map((subject, i) => ({
+        id: String(i), subject, start: new Date(now + (i * 70 + 10) * 60000).toISOString(),
+        end: new Date(now + (i * 70 + 40) * 60000).toISOString(), allDay: false, url: "",
+    }));
+    for (const item of [
+        notice("review", "PR", "Retry failed uploads", "Review requested", "action", 8),
+        notice("chat", "Teams", "API design review", "Confirm the migration window", "action", 23),
+        notice("session:one", "Copilot", "Research indexing options", "Two approaches compared. One trade-off to review.", "update", 10, "ready"),
+        notice("session:two", "Copilot", "Investigate slow requests", "Reading the request logs", "update", 14, "working"),
+        notice("mail", "Mail", "Pickup reminder", "Low priority", "misc", 90),
+    ]) receive(state, [item], item.at);
+});
+
+let desk;
+let browser;
+async function testUI() {
+    desk = await startDesk({ data, version: "test", copilotHome: join(root, "home"), chooseWorkspace: async () => null,
+        openDocument: async () => {}, notify: () => assert.fail("Unexpected live notification") });
+    browser = new BrowserWindow({ width: 1180, height: 870, useContentSize: true, show: false,
+        webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false,
+            offscreen: !!process.env.DEVIS_PERSONAL_CAPTURE } });
+    const run = script => browser.webContents.executeJavaScript(script);
+    const until = async expression => {
+        for (let i = 0; i < 100; i++) {
+            if (await run(`!!(${expression})`)) return;
+            await new Promise(r => setTimeout(r, 40));
+        }
+        throw new Error(`Timed out: ${expression}. ${await run("document.body.innerText.slice(-500)")}`);
+    };
+    const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    const screenshot = async name => {
+        if (!process.env.DEVIS_PERSONAL_CAPTURE) return;
+        mkdirSync(process.env.DEVIS_PERSONAL_CAPTURE, { recursive: true });
+        await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+        const image = await browser.webContents.capturePage(undefined, { stayHidden: true });
+        assert.ok(!image.isEmpty());
+        writeFileSync(join(process.env.DEVIS_PERSONAL_CAPTURE, `${name}.png`), image.toPNG());
+    };
+    await browser.loadURL(desk.url);
+    await until("document.querySelectorAll('.task').length === 3");
+    assert.doesNotMatch(await run("document.body.innerText"), /Pickup reminder|Pipelines|Workers|Daily Recap/);
+    await screenshot("today");
+    await click("[data-action=plan]");
+    await until("document.querySelector('dialog[open] input[name=chosen]')");
+    await screenshot("plan");
+    await run("document.querySelector('input[name=chosen]').click(); document.querySelector('dialog form').requestSubmit()");
+    await until("!document.querySelector('dialog[open]') && document.querySelectorAll('.task').length === 2");
+    await click("[data-action=focus]");
+    await until("document.body.innerText.includes('Focused')");
+    await run("document.querySelector('#quick input').value='Read <example> code'; document.querySelector('#quick').requestSubmit()");
+    await until("document.querySelector('#page').innerText.includes('Read <example> code')");
+    assert.equal(await run("document.querySelectorAll('example').length"), 0);
+    await click("a[href='#inbox']");
+    await until("document.querySelector('a[href=\"#inbox/misc\"]')");
+    await click("[data-id=review]");
+    await until("document.querySelector('[data-action=take]')");
+    await screenshot("inbox");
+    await click("[data-action=take]");
+    await until("document.querySelector('form[data-form=task]')");
+    await run("document.querySelector('dialog form').requestSubmit()");
+    await until("!document.querySelector('dialog[open]') && !document.querySelector('#page').innerText.includes('Retry failed uploads')");
+    await click("a[href='#inbox/misc']");
+    await until("document.querySelector('#page').innerText.includes('Pickup reminder')");
+    await click("a[href='#projects']");
+    await until("document.querySelector('.project-nav')");
+    await click("a[href='#projects/all/backlog']");
+    await until("document.querySelector('#page').innerText.includes('Explore the new search layout')");
+    await click(".project-nav a:nth-of-type(3)");
+    await until("document.querySelector('.project-intro')");
+    await screenshot("projects");
+    await click("a[href='#today']");
+    await until("document.querySelectorAll('.task').length === 4");
+    browser.setContentSize(750, 620);
+    await until("innerWidth <= 760");
+    await screenshot("narrow");
+    assert.equal(await run("document.documentElement.scrollWidth <= innerWidth"), true, "narrow layout fits");
+    await click("[data-action=settings]");
+    await until("document.querySelector('dialog[open] [name=hooks]')");
+    assert.equal(await run("document.querySelector('[name=excerpts]').disabled"), true);
+    await click("[data-action=close]");
+    await browser.loadURL(desk.url);
+    await until("document.querySelectorAll('.task').length === 4 && document.body.innerText.includes('Focused')");
+    process.stdout.write("Personal Electron workflow passed\n");
+}
+
+void app.whenReady().then(testUI).catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+}).finally(async () => {
+    browser?.destroy();
+    await desk?.close();
+    app.exit(process.exitCode || 0);
+});
